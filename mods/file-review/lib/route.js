@@ -52,6 +52,14 @@ export function fileFromLink(link, source) {
 }
 
 // The tab has a panel, or one asked for moments ago that panes() doesn't list yet.
+// The pane a Files click opens the panel beside: the tab's focused pane when it's a terminal,
+// else the tab's first terminal; null when the tab has none.
+export function panelPane(tab, panes = []) {
+  if (!tab) return null;
+  const inTab = panes.filter((p) => p.tab === tab && p.terminal);
+  return (inTab.find((p) => p.focused) ?? inTab[0])?.pane ?? null;
+}
+
 export function panelIn(tab, { panes = [], pending = {}, now = Date.now() } = {}) {
   if (panes.some((p) => p.mod === MOD && p.tab === tab)) return true;
   const at = pending[tab];

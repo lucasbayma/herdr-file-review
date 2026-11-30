@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fileFromLink, isReviewable, routeFileLink } from "../lib/route.js";
+import { fileFromLink, isReviewable, panelPane, routeFileLink } from "../lib/route.js";
 
 test("arquivo local", () => {
   const r = fileFromLink({ kind: "file", raw: "docs/a.md:12", path: "/r/docs/a.md", line: 12 }, { machine: null, cwd: "/r" });
@@ -83,4 +83,27 @@ test("SNIFF: 0 para texto, 1 para binário", () => {
   assert.equal(sniff(put("tarde.log", Buffer.concat([Buffer.alloc(9000, 0x61), Buffer.from([0])]))), 0);
   assert.equal(sniff(put("-x $(echo y) 'q\" e.bin", Buffer.from([1, 0, 2]))), 1);
   assert.equal(sniff(put("-x $(echo y) 'q\" e.txt", "ok")), 0);
+});
+
+test("panelPane: the tab's focused terminal pane", () => {
+  const panes = [
+    { pane: "p1", tab: "T", terminal: "t1", focused: false },
+    { pane: "p2", tab: "T", terminal: "t2", focused: true },
+    { pane: "p3", tab: "U", terminal: "t3", focused: false },
+  ];
+  assert.equal(panelPane("T", panes), "p2");
+});
+
+test("panelPane: a focused mod pane falls back to the tab's first terminal", () => {
+  const panes = [
+    { pane: "p0", tab: "U", terminal: "t0", focused: false },
+    { pane: "p1", tab: "T", terminal: "t1", focused: false },
+    { pane: "p2", tab: "T", terminal: null, mod: "file-review", focused: true },
+  ];
+  assert.equal(panelPane("T", panes), "p1");
+});
+
+test("panelPane: no terminal in the tab, or no tab", () => {
+  assert.equal(panelPane("T", [{ pane: "p2", tab: "T", terminal: null, mod: "x", focused: true }]), null);
+  assert.equal(panelPane(null, [{ pane: "p1", tab: "T", terminal: "t1", focused: true }]), null);
 });
