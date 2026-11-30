@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addComment, clearFiles, commentsFor, fromShared, prune, quoteOf, removeComment, removeIds, toShared, touch, updateComment } from "../lib/drafts.js";
+import { addComment, clearFiles, commentsFor, fromShared, prune, pruneShared, quoteOf, removeComment, removeIds, toShared, touch, updateComment } from "../lib/drafts.js";
 
 const a = { path: "/a.md", on: null }, ka = "\u0000/a.md";
 const c1 = { id: "1", from: 2, to: 3, quote: "b\nc", text: "x", at: 10 };
@@ -68,4 +68,17 @@ test("toShared/fromShared: chaves sem \\u0000 na ida, fileKey na volta", () => {
   assert.deepEqual(fromShared({ "": s[ka] }), { [ka]: s[ka] });
   assert.deepEqual(fromShared(null), {});
   assert.deepEqual(fromShared({ x: { comments: [] } }), {});
+});
+
+// Correção 1 da Tarefa 4: ao iniciar, o painel regrava o valor guardado quando a poda ou a
+// limpeza de entradas estragadas o mudam, mesmo que o número de entradas boas seja o mesmo.
+test("pruneShared: regrava o que mudou, e só isso", () => {
+  const s = addComment({}, a, c1);
+  const ok = toShared(s);
+  assert.equal(pruneShared(ok, 20), null);
+  assert.equal(pruneShared(null, 20), null);
+  assert.deepEqual(pruneShared({ "": s[ka] }, 20), ok);
+  assert.deepEqual(pruneShared({ ...ok, x: { nope: 1 } }, 20), ok);
+  assert.deepEqual(pruneShared(ok, 10 + 14 * 86400000 + 1), {});
+  assert.deepEqual(pruneShared({ x: { nope: 1 } }, 20), {});
 });

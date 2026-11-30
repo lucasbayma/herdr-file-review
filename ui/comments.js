@@ -9,8 +9,8 @@
 // arquivo, e um alvo cujo trecho mudou é gravado com stale.
 import { machines, setShared, shared, spaces } from "herdr";
 import { PANELS, fileKey, pruneTabs } from "../lib/panels.js";
-import { DRAFTS, addComment, fromShared, prune, quoteOf, removeComment, toShared, touch, updateComment } from "../lib/drafts.js";
-import { reanchor } from "../lib/anchor.js";
+import { DRAFTS, addComment, fromShared, pruneShared, quoteOf, removeComment, toShared, touch, updateComment } from "../lib/drafts.js";
+import { reanchorFile } from "../lib/anchor.js";
 
 const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
@@ -32,11 +32,11 @@ export function panelFiles(view) {
   return /** @type {any} */ (shared(PANELS))?.[view.tab]?.files ?? [];
 }
 
-// When a panel starts: drafts unseen for MAX_AGE_MS go.
+// When a panel starts: drafts unseen for MAX_AGE_MS go, and so do stored entries that aren't
+// drafts at all.
 export function pruneDrafts() {
-  const store = drafts();
-  const kept = prune(store, Date.now());
-  if (Object.keys(kept).length !== Object.keys(store).length) saveDrafts(kept);
+  const next = pruneShared(shared(DRAFTS), Date.now());
+  if (next) setShared(DRAFTS, next);
 }
 
 // So do the panel entries of local tabs that were closed, once this computer's tabs are known
@@ -70,22 +70,12 @@ export function oldComments(view) {
 // The file's text changed (or came in): every comment on it, and the open box, look for their
 // quoted lines in view.source again.
 export function reanchorAll(view) {
-  const file = view.file;
-  let store = drafts();
-  let moved = false;
-  for (const c of store[fileKey(file)]?.comments ?? []) {
-    if (c.whole || typeof c.quote !== "string") continue;
-    const r = reanchor(c, view.source);
-    if (r.from === c.from && r.to === c.to && r.stale === Boolean(c.stale)) continue;
-    store = updateComment(store, file, c.id, { from: r.from, to: r.to, stale: r.stale || undefined });
-    moved = true;
-  }
-  if (moved) saveDrafts(store);
-  const target = view.composer.target;
-  if (target && !target.whole && typeof target.quote === "string") {
-    const r = reanchor(target, view.source);
-    view.composer.target = { from: r.from, to: r.to, quote: target.quote, ...(r.stale ? { stale: true } : {}) };
-  }
+  const key = fileKey(view.file);
+  const store = drafts();
+  const entry = store[key];
+  const { comments, target } = reanchorFile(entry?.comments ?? [], view.composer.target, view.source);
+  if (entry && comments.some((c, i) => c !== entry.comments[i])) saveDrafts({ ...store, [key]: { ...entry, comments } });
+  view.composer.target = target;
 }
 
 // ----- The comment box. A binary or unreadable file has none.
