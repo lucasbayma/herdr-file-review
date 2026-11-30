@@ -39,7 +39,7 @@ export class Setup {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        this.result = await (kind === "integrate" ? this.io.integrate(this.st) : this.io.remove(this.st));
+        this.result = await (kind === "integrate" ? this.io.integrate() : this.io.remove());
       } catch (e) {
         this.result = { ok: false, checked: null, message: String(e?.message ?? e) };
       }

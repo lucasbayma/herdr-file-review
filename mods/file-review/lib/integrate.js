@@ -112,6 +112,9 @@ export function planIntegrate({ files, manifest, stamp, sources, version }) {
   const { state, problems } = inspect({ files, manifest, stamp });
   if (state === "unknown") return { ok: false, problems };
   if (state === "integrated") return { ok: true, writes: [] };
+  // An empty bridge would be imported by main.js and break Better Files.
+  const missing = BRIDGE_FILES.filter((f) => !sources?.[f]);
+  if (missing.length) return { ok: false, problems: missing.map((f) => ({ file: `${BRIDGE_DIR}/${f}`, reason: "missing" })) };
   const writes = BRIDGE_FILES.map((f) => ({ path: `${BRIDGE_DIR}/${f}`, text: sources[f] }));
   writes.push({ path: MANIFEST, text: `${JSON.stringify({ version, stamp, edits: EDITS }, null, 2)}\n` });
   const changed = {};

@@ -2,7 +2,9 @@
 // writes). It gets Herdr's fs/promises, exec and home as arguments, never from "herdr", so the
 // tests run it on node against a made-up home.
 //
-// fs: { readFile(path, "utf8"), writeFile, exists, mkdir(path, { recursive }), unlink, rmdir }
+// fs: { readFile(path, "utf8"), writeFile, exists, mkdir(path, { recursive }), unlink, rmdir,
+// readdir }. integrate() and remove() read the disk again first, so a window left open while
+// Better Files changed never writes back an older Better Files.
 import { BRIDGE_DIR, BRIDGE_FILES, EDITED, planIntegrate, planRemove, stampOf } from "./lib/integrate.js";
 
 const BACKUP_DIR = ".file-review-backup";
@@ -49,11 +51,12 @@ export function makeIO({ fs, exec, home, now = () => new Date() }) {
     if (await fs.exists(path)) await fs.unlink(path);
   }
 
-  // Folders the bridge made, deepest first; one that isn't empty stays.
+  // Folders the bridge made, deepest first; one that isn't empty stays (checked here, since
+  // Herdr doesn't say whether its rmdir would take the files with it).
   async function dropBridgeDirs() {
     for (const dir of [`${BRIDGE_DIR}/lib`, BRIDGE_DIR]) {
       try {
-        if (await fs.exists(at(dir))) await fs.rmdir(at(dir));
+        if ((await fs.exists(at(dir))) && (await fs.readdir(at(dir))).length === 0) await fs.rmdir(at(dir));
       } catch {}
     }
   }
@@ -102,21 +105,25 @@ export function makeIO({ fs, exec, home, now = () => new Date() }) {
     return { ok: true, checked };
   }
 
-  return {
-    async read() {
-      const installed = await fs.exists(at("mod.json"));
-      const sources = {};
-      for (const f of BRIDGE_FILES) sources[f] = await readOr(`${own}/${f}`, "");
-      const ownVersion = (await json(`${own}/mod.json`))?.version ?? "0.0.0";
-      const st = { installed, version: null, files: {}, manifest: null, sources, ownVersion, stamp: stampOf(sources, ownVersion) };
-      if (!installed) return st;
-      st.version = (await json(at("mod.json")))?.version ?? null;
-      for (const f of EDITED) st.files[f] = await readOr(at(f));
-      st.manifest = await json(at(`${BRIDGE_DIR}/${MANIFEST}`));
-      return st;
-    },
+  async function read() {
+    const installed = await fs.exists(at("mod.json"));
+    const sources = {};
+    for (const f of BRIDGE_FILES) sources[f] = await readOr(`${own}/${f}`);
+    const ownVersion = (await json(`${own}/mod.json`))?.version ?? "0.0.0";
+    const st = { installed, version: null, files: {}, manifest: null, sources, ownVersion, stamp: stampOf(sources, ownVersion) };
+    if (!installed) return st;
+    st.version = (await json(at("mod.json")))?.version ?? null;
+    for (const f of EDITED) st.files[f] = await readOr(at(f));
+    st.manifest = await json(at(`${BRIDGE_DIR}/${MANIFEST}`));
+    return st;
+  }
 
-    async integrate(st) {
+  return {
+    read,
+
+    async integrate() {
+      const st = await read();
+      if (!st.installed) return { ok: false, checked: null, message: "O Better Files não está instalado." };
       const plan = planIntegrate({ files: st.files, manifest: st.manifest, stamp: st.stamp, sources: st.sources, version: st.ownVersion });
       if (!plan.ok) return { ok: false, checked: null, message: `Nada foi alterado: ${describe(plan.problems)}.` };
       if (!plan.writes.length) return { ok: true, checked: null, message: "Já estava integrado." };
@@ -132,7 +139,9 @@ export function makeIO({ fs, exec, home, now = () => new Date() }) {
       return { ...r, message: `Integrado. Os originais estão em mods/better-files/${backup}/.` };
     },
 
-    async remove(st) {
+    async remove() {
+      const st = await read();
+      if (!st.installed) return { ok: false, checked: null, message: "O Better Files não está instalado." };
       const plan = planRemove({ files: st.files, manifest: st.manifest });
       if (!plan.ok) {
         return { ok: false, checked: null, message: `Nada foi alterado: ${describe(plan.problems)}. Os originais estão em mods/better-files/${BACKUP_DIR}/.` };

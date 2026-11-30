@@ -151,3 +151,13 @@ test("remove uses the manifest's edits, not today's table", () => {
   assert.equal(plan.ok, true);
   assert.deepEqual(applied(withOld, plan.writes).files, files);
 });
+
+test("integrate refuses when one of file-review's own sources is missing or empty", () => {
+  for (const bad of [{ ...sources, "bridge.js": "" }, { ...sources, "lib/route.js": null }]) {
+    const plan = planIntegrate({ files: fixture(), manifest: null, stamp: "A", sources: bad, version: "0.1.0" });
+    assert.equal(plan.ok, false);
+    assert.equal(plan.problems.length, 1);
+    assert.equal(plan.problems[0].reason, "missing");
+    assert.match(plan.problems[0].file, /^file-review\/(bridge\.js|lib\/route\.js)$/);
+  }
+});

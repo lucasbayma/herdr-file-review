@@ -63,8 +63,9 @@ integrar com o Files"**, and click **Integrar**.
 
 Once integrated, a click or double-click in the tree, Enter on a row, Enter in the filter and
 the menu's "Open" open the file in this panel, in the shown tab, beside its focused terminal
-(or its first terminal). Images, PDFs, binaries, Office files and any failure open as before.
-"Open in new tab" doesn't change.
+(or its first terminal). Images, PDFs, archives, media, Office files and any failure open as
+before; this check goes by extension, so a binary with another extension opens in the panel,
+which then says it can't show it. "Open in new tab" doesn't change.
 
 What the integration does, since a mod can't import another mod's code:
 
@@ -75,8 +76,8 @@ What the integration does, since a mod can't import another mod's code:
 - runs `herdr-app check` on Better Files and undoes everything if it fails.
 
 **Remover**, in the same window, undoes only the marked lines and deletes `file-review/`;
-your other edits to Better Files stay. Updating Better Files wipes the integration: the
-window then says it's incomplete, and **Integrar de novo** redoes it. If a new Better Files
+your other edits to Better Files stay. Updating Better Files wipes the integration, wholly or
+in part: open the window again and click **Integrar** (or **Integrar de novo**). If a new Better Files
 version changes the lines the integration touches, the window names the file and writes
 nothing.
 

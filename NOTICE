@@ -12,9 +12,9 @@ Copyright 2026 Tawsif Aqib
 Licensed under the Apache License, Version 2.0.
 
 Copied from Better Files 1.7.0: syntax.js, the Markdown preview
-(ui/preview.js), the line view (ui/raw.js) and the Markdown helpers
-(lib/model.js, lib/blocks.js). Better Files' own NOTICE says it adapts
-behavior and code from Herdr Desktop's shipped Files mod.
+(ui/preview.js), the line view (ui/raw.js), parts of the panel (ui/panel.js)
+and the Markdown helpers (lib/model.js, lib/blocks.js). Better Files' own
+NOTICE says it adapts behavior and code from Herdr Desktop's shipped Files mod.
 
 -------------------------------------------------------------------------------
 Reviewer (https://github.com/vytasgavelis/herdr-reviewer)
@@ -22,10 +22,10 @@ Copyright (c) 2026 Vytas Gavelis
 Licensed under the MIT License (text below).
 
 Copied from Reviewer 0.6.0: the comment box (ui/composer.js), the comment
-list (ui/comments.js), parts of the line view (ui/raw.js) and the send dialog
-(ui/dialog.js). Reviewer was cloned from Herdr Desktop's shipped "changes" mod
-(0.1.8), Apache License 2.0; those portions remain under the Apache License
-2.0.
+list (ui/comments.js), parts of the line view (ui/raw.js) and of the panel
+(ui/panel.js), and the send dialog (ui/dialog.js). Reviewer was cloned from
+Herdr Desktop's shipped "changes" mod (0.1.8), Apache License 2.0; those
+portions remain under the Apache License 2.0.
 
 MIT License
 

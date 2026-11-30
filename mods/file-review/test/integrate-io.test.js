@@ -15,6 +15,7 @@ const fs = {
   mkdir: (p, opts) => fsp.mkdir(p, opts),
   unlink: (p) => fsp.unlink(p),
   rmdir: (p) => fsp.rmdir(p),
+  readdir: (p) => fsp.readdir(p),
 };
 
 const NOW = () => new Date(2026, 10, 30, 15, 12, 7);
@@ -104,4 +105,39 @@ test("read: no Better Files", async () => {
   const dir = await home({ betterFiles: false });
   const st = await makeIO({ fs, exec: execOk(), home: dir, now: NOW }).read();
   assert.equal(st.installed, false);
+});
+
+test("integrate: file-review's own source missing leaves Better Files untouched", async () => {
+  const dir = await home();
+  await fsp.unlink(join(dir, "mods/file-review/bridge.js"));
+  const io = makeIO({ fs, exec: execOk(), home: dir, now: NOW });
+  const r = await io.integrate();
+  assert.equal(r.ok, false);
+  for (const f of EDITED) assert.equal(await read(dir, `mods/better-files/${f}`), fixture()[f], f);
+  assert.equal(await exists(dir, "mods/better-files/file-review"), false);
+});
+
+test("integrate plans from what is on disk now, not from an older read", async () => {
+  const dir = await home();
+  const io = makeIO({ fs, exec: execOk(), home: dir, now: NOW });
+  await io.read(); // the window opened
+  const tree = join(dir, "mods/better-files/views/tree.js");
+  await fsp.writeFile(tree, "// updated Better Files\n" + (await fsp.readFile(tree, "utf8")));
+  const r = await io.integrate();
+  assert.equal(r.ok, true);
+  const text = await fsp.readFile(tree, "utf8");
+  assert.match(text, /^\/\/ updated Better Files$/m);
+  assert.match(text, new RegExp(MARK));
+});
+
+test("remove: a failing check with a recursive rmdir still puts the bridge back", async () => {
+  const dir = await home();
+  const recursive = { ...fs, rmdir: (p) => fsp.rm(p, { recursive: true, force: true }), readdir: (p) => fsp.readdir(p) };
+  const io = makeIO({ fs: recursive, exec: execOk(), home: dir, now: NOW });
+  assert.equal((await io.integrate()).ok, true);
+  const failing = makeIO({ fs: recursive, exec: async () => ({ code: 1, stdout: "", stderr: "boom" }), home: dir, now: NOW });
+  const r = await failing.remove();
+  assert.equal(r.ok, false);
+  for (const f of BRIDGE_FILES) assert.equal(await read(dir, `mods/better-files/file-review/${f}`), `// ${f}\n`, f);
+  assert.match(await read(dir, "mods/better-files/main.js"), new RegExp(MARK));
 });

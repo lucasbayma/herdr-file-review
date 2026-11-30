@@ -25,7 +25,7 @@ da tab, sem sair do Herdr.
 - A barra do painel tem "Abrir no editor" (só para arquivo local: o primeiro editor que o
   Files achou, como no `better-files`) e "×" para fechar.
 - O cabeçalho do pane mostra o nome do arquivo e a pasta relativa à raiz do repositório
-  (com o cabeçalho `better-changes`, como no layout `estro`).
+  (com o cabeçalho de pane do Better Changes).
 
 ## Comentar e enviar
 
@@ -72,8 +72,9 @@ integrar com o Files"**. A janela mostra o estado do Better Files e tem o botão
 
 Depois de integrar, o clique e o duplo clique na árvore, o Enter numa linha, o Enter no
 filtro e o "Open" do menu abrem o arquivo neste painel, na tab mostrada, ao lado do terminal
-em foco (ou do primeiro terminal da tab). Imagens, PDFs, binários e Office, e qualquer
-falha, abrem como antes. O "Open in new tab" não muda.
+em foco (ou do primeiro terminal da tab). Imagens, PDFs, arquivos compactados, mídia e
+Office, e qualquer falha, abrem como antes; essa conferência é pela extensão, então um binário
+de outra extensão abre no painel, que avisa que não consegue mostrá-lo. O "Open in new tab" não muda.
 
 O que a integração faz, já que um mod não pode importar o código de outro:
 
@@ -84,8 +85,8 @@ O que a integração faz, já que um mod não pode importar o código de outro:
 - roda `herdr-app check` no Better Files e, se ele reprovar, desfaz tudo.
 
 **Remover**, na mesma janela, desfaz só as linhas marcadas e apaga a pasta `file-review/`;
-outras edições suas no Better Files ficam. Uma atualização do Better Files apaga a integração:
-a janela mostra "incompleta" e o **Integrar de novo** refaz. Se uma versão nova do Better Files
+outras edições suas no Better Files ficam. Uma atualização do Better Files apaga a integração,
+toda ou em parte: abra a janela de novo e clique em **Integrar** (ou **Integrar de novo**). Se uma versão nova do Better Files
 mudar as linhas que a integração troca, a janela diz qual arquivo mudou e não grava nada.
 
 ## Instalação
