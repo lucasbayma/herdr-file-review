@@ -12,7 +12,9 @@ da tab, sem sair do Herdr.
 - Um link com linha (`docs/spec.md:42`, `src/x.rs#L5-L12`) abre rolado até ela, com a linha
   destacada.
 - Pastas, imagens, PDFs, arquivos compactados, mídia e documentos do Office passam adiante
-  e abrem como antes (`"pass"`). O mesmo vale para caminhos que não são um arquivo.
+  e abrem como antes (`"pass"`). O mesmo vale para caminhos que não são um arquivo, e para
+  binários de outras extensões (`.m4a`, `.sqlite`, `.woff2`…): um byte NUL nos primeiros 8 KB
+  manda o clique para o abridor de hoje.
 - Num terminal remoto (por exemplo, `vm`), o caminho é resolvido a partir da
   pasta do terminal e lido naquela máquina.
 - O painel relê o arquivo a cada 2 s e mostra a versão nova quando o agente muda o arquivo.
@@ -32,6 +34,23 @@ da tab, sem sair do Herdr.
    inicie um novo na tab), ajuste a instrução e envie. Clique direito numa linha (ou numa
    linha de bloco de código) → "Perguntar agora" manda só aquelas linhas, sem rascunhos.
 
+Os rascunhos não se perdem em silêncio:
+
+- Um comentário digitado e ainda não adicionado vira rascunho quando o painel troca de
+  arquivo, quando é fechado, ou quando a caixa sai de um comentário em edição.
+- Ao abrir um arquivo com rascunhos de antes deste painel (uma tab fechada, o app
+  reiniciado), aparece a faixa "N comentários de antes · Descartar". O Descartar dela tira só
+  esses comentários, só deste arquivo.
+- Os rascunhos de um arquivo que fica **14 dias** sem ser aberto nem comentado são apagados
+  quando um painel abre.
+- O envio apaga só os rascunhos que levou, quando o `hc send` termina bem; se falha, ficam
+  todos. Se o prompt do agente tem texto digitado, o `hc send` espera esse texto ser enviado
+  ou apagado, e a janela diz isso (Esc e Cancelar esperam junto). Um clique fora fecha a
+  janela mesmo assim: o envio segue sozinho, os rascunhos saem e um toast pede para conferir
+  no agente.
+- Enquanto um agente novo está iniciando, Esc ou Cancelar cancelam o envio: o agente fica na
+  tab, nada é enviado a ele e os rascunhos ficam.
+
 ## Comandos
 
 Aparecem na paleta e podem ser ligados a teclas no `keys.json`.
@@ -39,7 +58,7 @@ Aparecem na paleta e podem ser ligados a teclas no `keys.json`.
 - `file-review.send`: abre a janela de envio com os rascunhos. Com a janela aberta, envia.
 - `file-review.toggle`: alterna Formatado/Cru no painel (só em Markdown).
 - `file-review.close`: fecha o painel do arquivo. Com a janela de envio aberta, fecha só a
-  janela (e espera, se um envio estiver em andamento).
+  janela: espera um envio em andamento, e cancela o início de um agente novo (o agente fica).
 
 ## Files abre no painel
 
@@ -59,7 +78,8 @@ Isso é um desvio de poucas linhas no `better-files` (`actions/open.js`, `views/
 O mod mora em `~/.config/herdr-app/mods/file-review`. Na primeira vez que o Herdr vê as
 `link_handlers` do `mod.json`, ele põe `file-review` no `link_handlers` do layout pessoal
 mostrado. Em outro layout, acrescente `"file-review"` à mão no `link_handlers` da raiz do
-layout. A ordem com `web`/`web-reader` não importa: eles só tratam URLs.
+layout (aqui foi feito no `estro`; o `estro-web` recebeu do Herdr). A ordem com
+`web`/`web-reader` não importa: eles só tratam URLs.
 
 ## Desenvolvimento
 
