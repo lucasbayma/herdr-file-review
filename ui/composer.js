@@ -28,10 +28,12 @@ export function whereOf(target) {
 //   editing: the id of the comment the box edits, or null for a new one.
 //   text: what's typed, as the textarea last reported it.
 // home: the focus handle the keyboard goes back to when the box closes. onSubmit(cx): Enter.
-// onChange(cx): the text changed.
+// onChange(cx): the text changed. onKeep(): keep what's typed as a draft, now, before the box
+// turns to something else (see openAt).
 export class Composer {
-  constructor({ home, onSubmit, onChange }) {
+  constructor({ home, onSubmit, onChange, onKeep = null }) {
     this.home = home;
+    this.onKeep = onKeep;
     this.target = null;
     this.editing = null;
     this.text = "";
@@ -59,7 +61,14 @@ export class Composer {
 
   // Opening the box: give the textarea the keyboard (again once the frame is drawn). `text`
   // replaces what's typed (an edit); without it, what's typed stays (a retarget).
+  // What's typed is never dropped on the way: when the box leaves the comment it edits (another
+  // comment, a selection, the whole file, a line of a whole-file comment) or another comment's
+  // text replaces it, it's kept first (onKeep), as Adicionar would. A box leaving an edit for a
+  // retarget then starts empty, so saving never makes a second copy of that comment.
   openAt(target, cx, { editing = null, text = null } = {}) {
+    const leaving = Boolean(this.editing) && editing !== this.editing;
+    if (leaving || (text !== null && editing !== this.editing)) this.onKeep?.();
+    if (leaving && text === null) text = "";
     this.target = target;
     this.editing = editing;
     if (text !== null) {

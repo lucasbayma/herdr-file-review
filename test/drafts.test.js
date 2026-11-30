@@ -82,3 +82,30 @@ test("pruneShared: regrava o que mudou, e só isso", () => {
   assert.deepEqual(pruneShared(ok, 10 + 14 * 86400000 + 1), {});
   assert.deepEqual(pruneShared({ x: { nope: 1 } }, 20), {});
 });
+
+// Revisão final (#2, #11): o que está digitado na caixa vira rascunho quando a caixa vai embora
+// (troca de arquivo, ou sair da edição de um comentário para outro alvo), como o Adicionar faria.
+import { saveTyped } from "../lib/drafts.js";
+test("saveTyped: nada a guardar sem alvo ou sem texto", () => {
+  const s = addComment({}, a, c1);
+  assert.equal(saveTyped(s, a, { target: null, editing: null, text: "oi" }, { id: "n", now: 50 }), null);
+  assert.equal(saveTyped(s, a, { target: { from: 1, to: 1, quote: "x" }, editing: null, text: "  \n " }, { id: "n", now: 50 }), null);
+  assert.equal(saveTyped(s, null, { target: { whole: true }, editing: null, text: "oi" }, { id: "n", now: 50 }), null);
+});
+test("saveTyped: um comentário novo nas linhas da caixa, com a citação", () => {
+  const s = saveTyped({}, a, { target: { from: 4, to: 5, quote: "d\ne", stale: true }, editing: null, text: " troca isto \n" }, { id: "n", now: 50 });
+  assert.deepEqual(s[ka].comments, [{ id: "n", from: 4, to: 5, quote: "d\ne", stale: true, text: "troca isto", at: 50 }]);
+  const w = saveTyped({}, a, { target: { whole: true }, editing: null, text: "tom" }, { id: "w", now: 51 });
+  assert.deepEqual(w[ka].comments, [{ id: "w", whole: true, text: "tom", at: 51 }]);
+});
+test("saveTyped: uma edição atualiza o seu comentário, sem duplicar", () => {
+  const s = addComment({}, a, { ...c1, stale: true });
+  const next = saveTyped(s, a, { target: { from: 2, to: 3, quote: "b\nc" }, editing: "1", text: "novo" }, { id: "n", now: 50 });
+  assert.deepEqual(next[ka].comments, [{ id: "1", from: 2, to: 3, quote: "b\nc", text: "novo", at: 10 }]);
+  const whole = saveTyped(s, a, { target: { whole: true }, editing: "1", text: "todo" }, { id: "n", now: 50 });
+  assert.deepEqual(whole[ka].comments, [{ id: "1", whole: true, text: "todo", at: 10 }]);
+});
+test("saveTyped: a edição de um comentário que sumiu volta como novo", () => {
+  const next = saveTyped({}, a, { target: { from: 2, to: 3, quote: "b\nc" }, editing: "gone", text: "ainda" }, { id: "n", now: 50 });
+  assert.deepEqual(next[ka].comments.map((c) => [c.id, c.text]), [["n", "ainda"]]);
+});

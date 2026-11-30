@@ -9,7 +9,7 @@
 // arquivo, e um alvo cujo trecho mudou é gravado com stale.
 import { machines, setShared, shared, spaces } from "herdr";
 import { PANELS, fileKey, pruneTabs } from "../lib/panels.js";
-import { DRAFTS, addComment, fromShared, pruneShared, quoteOf, removeComment, toShared, touch, updateComment } from "../lib/drafts.js";
+import { DRAFTS, fromShared, pruneShared, quoteOf, removeComment, saveTyped, toShared, touch } from "../lib/drafts.js";
 import { reanchorFile } from "../lib/anchor.js";
 
 const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -108,21 +108,20 @@ export function editComment(view, id, cx) {
   if (comment && canComment(view)) view.composer.edit(comment, cx);
 }
 
-// Adicionar / Salvar: what's typed, on the box's lines (with their quote) or the whole file.
-export function saveComment(view, cx) {
+// What the box holds, as a draft of the panel's file: on the box's lines (with their quote) or the
+// whole file; an edit updates its comment, and one gone while it was edited (sent, discarded
+// elsewhere) comes back as a new one (lib/drafts.js saveTyped). The box itself doesn't change.
+// -> whether anything was kept (nothing is typed, or the box is closed: false).
+export function keepTyped(view) {
   const { target, editing } = view.composer;
-  const text = view.composer.note.value().trim();
-  if (!target || !text || !view.file) return;
-  const where = target.whole ? { whole: true } : { from: target.from, to: target.to, quote: target.quote, ...(target.stale ? { stale: true } : {}) };
-  let store = drafts();
-  // A comment gone while it was edited (sent, discarded elsewhere) comes back as a new one.
-  if (editing && fileComments(view).some((c) => c.id === editing)) {
-    store = updateComment(store, view.file, editing, { whole: undefined, from: undefined, to: undefined, quote: undefined, stale: undefined, ...where, text });
-  } else {
-    store = addComment(store, view.file, { id: newId(), ...where, text, at: Date.now() });
-  }
-  saveDrafts(store);
-  view.composer.close(cx);
+  const next = saveTyped(drafts(), view.file, { target, editing, text: view.composer.note.value() }, { id: newId(), now: Date.now() });
+  if (next) saveDrafts(next);
+  return Boolean(next);
+}
+
+// Adicionar / Salvar: what's typed is kept and the box closes (with nothing typed, it stays).
+export function saveComment(view, cx) {
+  if (keepTyped(view)) view.composer.close(cx);
 }
 
 export function deleteComment(view, cx) {

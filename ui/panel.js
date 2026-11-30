@@ -25,14 +25,14 @@
 // too: while the dialog this panel opened is up, the panel leaves them to it (dialogUp).
 import { div } from "gpui-kit";
 import { h_flex, ScrollHandle, v_flex, VirtualListScrollHandle } from "gpui-base";
-import { checking, exec, layout, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setShared, shared, theme, window } from "herdr";
+import { checking, exec, layout, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setShared, settings, shared, theme, window } from "herdr";
 import { baseName, fileLinesOf, isMarkdown, parentOf, viewable } from "../lib/model.js";
 import { MOD, PANELS, fileKey, withDialog } from "../lib/panels.js";
 import { clearFiles, commentsFor, quoteOf, removeIds } from "../lib/drafts.js";
 import { askTitle, buildMessage, messageTitle } from "../lib/message.js";
 import { languageOf } from "../syntax.js";
 import { blockOfLine } from "../lib/blocks.js";
-import { canComment, clickLines, commentFile, deleteComment, drafts, dropped, editComment, fileComments, oldComments, opened, panelFiles, pruneClosedTabs, pruneDrafts, reanchorAll, saveComment, saveDrafts } from "./comments.js";
+import { canComment, clickLines, commentFile, deleteComment, drafts, dropped, editComment, fileComments, keepTyped, oldComments, opened, panelFiles, pruneClosedTabs, pruneDrafts, reanchorAll, saveComment, saveDrafts } from "./comments.js";
 import { Composer, composerView } from "./composer.js";
 import { blocksOf, clearSelection, commentSelection, dropImageCopies, previewView, readMarkdownImages, selectionInBar } from "./preview.js";
 import { buildItems, colorLater, colorStep, lineRows, rawView, rowHeight, rowOfLine } from "./raw.js";
@@ -46,6 +46,7 @@ const NARROW = 600; // A panel narrower than this has the comment box as a strip
 const DIALOG_GRACE_MS = 500; // A send or close this soon after the dialog closed was the dialog's.
 
 const comments = (n) => `${n} ${n === 1 ? "comentário" : "comentários"}`;
+const zoom = () => Number(settings()?.zoom) || 1;
 
 function Message(text) {
   const t = theme();
@@ -90,19 +91,20 @@ export class Panel {
     this.sizes = [];
     this.itemsKey = null;
     this.runs = null;
-    this.width = 0;
+    this.widthPx = 0; // on_size_change's, in window px (see width)
     this.openedAt = new Map(); // fileKey -> when this panel first showed it
     this.confirmDiscard = false;
     this.prunedTabs = false;
     this.root = null; // the file's git root, else its folder
     this.pane = null; // this pane, once panes() lists it
     this.scrollTo = null; // a line to bring into view once the text is in
+    this.placed = new Set(); // the modes scrolled for this file and line: going back to one keeps its place
     this.scroll = VirtualListScrollHandle.new();
     this.previewScroll = ScrollHandle.new();
     this.modes = new Map(); // fileKey -> "preview" | "raw", for this panel's life
     this.dialogId = null; // the overlay of the last send dialog this panel opened
     this.focus = cx.focus_handle();
-    this.composer = new Composer({ home: this.focus, onSubmit: (cx) => saveComment(this, cx), onChange: (cx) => cx.notify() });
+    this.composer = new Composer({ home: this.focus, onSubmit: (cx) => saveComment(this, cx), onChange: (cx) => cx.notify(), onKeep: () => keepTyped(this) });
     if (checking()) return;
     cx.timer.after(1, () => pruneDrafts());
     // "focusable": pane.go onto this pane sends "focus".
@@ -123,6 +125,12 @@ export class Panel {
     });
   }
 
+  // The panel's width in the px a script writes (on_size_change reports window px), for the
+  // narrow layout and the comment cards' heights.
+  get width() {
+    return this.widthPx / zoom();
+  }
+
   // Live shared state, read on render: a newer opening for this tab. It's shown from a timer,
   // with that timer's own cx: a read started from render (or from a task render wakes) never
   // lands.
@@ -137,6 +145,9 @@ export class Panel {
     const changed = !this.file || fileKey(state.file) !== fileKey(this.file);
     this.line = Number.isInteger(state.line) ? state.line : null;
     if (changed) {
+      // A comment being typed is never lost to another file: it becomes a draft of its own file
+      // first (the footer counts it, and it's there when that file comes back).
+      keepTyped(this);
       this.file = { path: state.file.path, on: state.file.on ?? null };
       this.reading = null;
       this.problem = null;
@@ -149,6 +160,7 @@ export class Panel {
     }
     opened(this);
     this.scrollTo = this.line ?? (changed ? 1 : null);
+    if (this.scrollTo != null) this.placed.clear(); // each mode goes to it when it's next shown
     if (changed) this.readFile(cx);
     else this.revealLine(cx);
     cx.notify();
@@ -203,10 +215,16 @@ export class Panel {
     return this.modes.get(fileKey(this.file)) ?? "preview";
   }
 
+  // Each mode keeps its own place: one already shown for this file and line is back where it was
+  // left; only the first showing goes to the link's line (or the top).
   setMode(mode, cx) {
     if (!this.file || !isMarkdown(this.file.path) || this.mode() === mode) return;
     this.modes.set(fileKey(this.file), mode);
     clearSelection(this);
+    if (this.placed.has(mode)) {
+      cx.notify();
+      return;
+    }
     this.scrollTo = this.line ?? 1;
     cx.timer.after(1, (cx) => {
       this.revealLine(cx);
@@ -225,6 +243,7 @@ export class Panel {
     if (this.mode() === "preview") {
       if (this.text === undefined) return;
       this.scrollTo = null;
+      this.placed.add("preview");
       if (!this.line) {
         this.previewScroll = ScrollHandle.new(); // a new handle starts at the very top
         return;
@@ -240,6 +259,7 @@ export class Panel {
     if (!this.rows.length) return;
     this.scroll.scroll_to_item(rowOfLine(this.rawItems(), this.scrollTo), this.line ? "center" : "top");
     this.scrollTo = null;
+    this.placed.add("raw");
   }
 
   // The raw list's items, rebuilt when the text, the file's comments, the comment being
@@ -345,12 +365,16 @@ export class Panel {
   }
 
   async close() {
-    // The title goes first, synchronously: close() has only a short time, and the rm may be slow.
+    // The title and a comment being typed go first, synchronously: close() has only a short time,
+    // and the rm may be slow.
     const heads = /** @type {any} */ (shared(HEADS)) ?? {};
     if (this.pane && this.pane in heads) {
       const { [this.pane]: _gone, ...rest } = heads;
       setShared(HEADS, rest);
     }
+    try {
+      keepTyped(this);
+    } catch {}
     await dropImageCopies(this);
   }
 
@@ -487,7 +511,7 @@ export class Panel {
     if (!this.file) return Message("Nenhum arquivo aberto neste painel.");
     if (this.problem) return Message(this.problem);
     if (this.text === undefined) return Message("Carregando…");
-    if (this.mode() === "preview") return previewView(this, cx);
+    if (this.mode() === "preview") return previewView(this, cx, { mark: this.line });
     this.rawItems();
     return rawView(this, {
       listId: `fr-raw-${this.tab}`,
@@ -623,8 +647,8 @@ export class Panel {
       .text_size(TEXT.body)
       .track_focus(this.focus)
       .on_size_change((size, cx) => {
-        if (size.width === this.width) return;
-        this.width = size.width;
+        if (size.width === this.widthPx) return;
+        this.widthPx = size.width;
         cx.notify();
       })
       .on_key_down((e, cx) => {

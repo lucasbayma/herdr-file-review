@@ -13,9 +13,11 @@
 // and one elsewhere on the block about all of its lines.
 import { div, image } from "gpui-kit";
 import { h_flex, TextView, v_flex } from "gpui-base";
-import { appHome, exec, theme } from "herdr";
-import { baseName, isImage, parentOf, resolvePath } from "../lib/model.js";
+import { appHome, exec, settings, shared, theme } from "herdr";
+import { baseName, isImage, isMarkdown, parentOf, resolvePath } from "../lib/model.js";
 import { blockOfLine, linesOfSelection, previewBlocks, rangeOfLines, splitHeading } from "../lib/blocks.js";
+import { chipSpot } from "../lib/chip.js";
+import { PANELS } from "../lib/panels.js";
 import { openFileReview } from "../open.js";
 import { WHOLE_FILE_LINES, fenceLanguage, syntaxColors } from "../syntax.js";
 import { canComment as canCommentHere, clickLines, editComment, fileComments, openComment } from "./comments.js";
@@ -95,7 +97,7 @@ const slug = (view) => `${String(view.tab ?? "t").replace(/[^\w-]/g, "_")}`;
 export function readMarkdownImages(view, cx) {
   if (view.closed) return;
   const file = view.file;
-  if (!file || view.text === undefined) return;
+  if (!file || view.text === undefined || !isMarkdown(file.path)) return;
   view.imageCopies ??= new Map();
   view.imageShown ??= new Map();
   view.imageCopying ??= new Set();
@@ -146,6 +148,8 @@ export async function dropImageCopies(view) {
 
 // A web link opens in the browser, a link to another file here opens it in this tab's panel,
 // and `#anchor` scrolls to the heading it names. Other schemes do nothing.
+// The file it opens keeps the panel's origin (the terminal of the last Cmd+click), so the send
+// dialog's default agent and a new agent's split stay with that terminal.
 export function followLink(view, url, cx) {
   if (/^https?:\/\//i.test(url)) return cx.open_url(url);
   if (url.startsWith("#")) {
@@ -162,7 +166,8 @@ export function followLink(view, url, cx) {
   }
   const file = view.file;
   const path = resolvePath(parentOf(file.path), url);
-  const pane = view.ownPane?.() ?? view.pane;
+  const origin = /** @type {any} */ (shared(PANELS))?.[view.tab]?.origin ?? null;
+  const pane = origin ?? view.ownPane?.() ?? view.pane;
   if (!path || path === file.path || isImage(path) || !pane) return;
   openFileReview({ file: { path, on: file.on ?? null }, line: null, pane, tab: view.tab });
 }
@@ -219,7 +224,7 @@ function previewImages(view, block, i) {
 // A fenced block, drawn here rather than by TextView: the code font at the terminals' size,
 // the lexer's colours, the language at the top left and a copy button at the top right.
 // A right-click asks about the line under it, or about the whole block (its header, margins).
-function previewCode(view, block, i, marked, commentable) {
+function previewCode(view, block, i, marked, commentable, mark) {
   const t = theme();
   const SYNTAX = syntaxColors(t);
   const lines = block.text.split("\n");
@@ -302,6 +307,7 @@ function previewCode(view, block, i, marked, commentable) {
                   .id(`fr-code-${i}-${n}`)
                   .h(rowHeight())
                   .when(marked.has(block.from + n), (el) => el.bg(alpha(t.accent, "33")))
+                  .when(!marked.has(block.from + n) && block.from + n === mark, (el) => el.bg(alpha(t.accent, "26")))
                   .when(commentable, (el) =>
                     el
                       .cursor_pointer()
@@ -358,16 +364,16 @@ export function commentSelection(view, cx) {
 export const selectionInBar = (view) => Boolean(view.sel) && !view.chipAt && canCommentHere(view);
 
 // The "Comentar seleção" button, near where the pointer was released (view.chipAt, relative to
-// the preview's box). It acts on mouse down, since a press outside the text may clear the
-// selection before a click would land.
+// the preview's box) and inside that box (view.previewBox), both in window px (lib/chip.js). It
+// acts on mouse down, since a press outside the text may clear the selection before a click
+// would land.
 function selectionChip(view, t) {
-  const at = view.chipAt;
-  const left = Math.max(8, Math.min(at.x - 20, (view.width || 400) - 150));
+  const { left, top } = chipSpot(view.chipAt, view.previewBox, settings()?.zoom);
   return h_flex()
     .id("fr-selection-chip")
     .absolute()
     .left(left)
-    .top(Math.max(4, at.y + 10))
+    .top(top)
     .h(26)
     .px(10)
     .flex_none()
@@ -391,8 +397,9 @@ function selectionChip(view, t) {
 // The column of blocks. `#anchor` links scroll to their heading's block, a direct child of it.
 // Selecting text offers a comment on the file lines it spans (a chip); commented lines are
 // painted, their cards sit under the block that holds their last line, and a code block's line
-// is a click away from a comment.
-export function previewView(view, cx) {
+// is a click away from a comment. mark: the link's line (1-based) or null, painted as the raw
+// view paints it.
+export function previewView(view, cx, { mark = null } = {}) {
   const t = theme();
   const blocks = blocksOf(view);
   const link = (url, cx) => followLink(view, url, cx);
@@ -404,6 +411,7 @@ export function previewView(view, cx) {
   const marked = new Set();
   for (const s of spans) for (let n = s.from; n <= s.to; n++) marked.add(n);
   const color = alpha(t.accent, "33");
+  const linked = alpha(t.accent, "26");
   if (!commentable && view.sel) clearSelection(view);
   // A pointer release counts for the selection that follows it for a moment only.
   const onSelect = (piece, key) => (sel, cx) => {
@@ -417,6 +425,8 @@ export function previewView(view, cx) {
   };
   const markdown = (key, piece) => {
     let el = Markdown(key, piece.text).on_link_click(link).on_selection_change(onSelect(piece, key));
+    const line = mark ? rangeOfLines(piece, mark, mark) : null;
+    if (line) el = el.highlight_range(line.start, line.end, linked);
     for (const s of spans) {
       const range = rangeOfLines(piece, s.from, s.to);
       if (range) el = el.highlight_range(range.start, range.end, color);
@@ -443,7 +453,7 @@ export function previewView(view, cx) {
   function blockView(block, i) {
     if (block.type === "image") return previewImage(view, block, `fr-image-${i}`);
     if (block.type === "images") return previewImages(view, block, i);
-    if (block.type === "code") return previewCode(view, block, i, marked, commentable);
+    if (block.type === "code") return previewCode(view, block, i, marked, commentable, mark);
     const id = `fr-md-${view.tab}-${i}`;
     // shortcut: style leading ATX headings; use native heading styles when TextView exposes them.
     const section = i > 0 && /^ {0,3}#{1,6}(?:[ \t]|$)/.test(block.text);
@@ -463,6 +473,10 @@ export function previewView(view, cx) {
     .min_h(0)
     .min_w(0)
     .relative()
+    .on_size_change((size, cx) => {
+      view.previewBox = { width: size.width, height: size.height };
+      if (view.sel && view.chipAt) cx.notify();
+    })
     .on_mouse_up("left", (e, cx) => {
       view.chipAt = e.local_position ? { x: e.local_position.x, y: e.local_position.y, t: Date.now() } : null;
       if (view.sel) cx.notify();
