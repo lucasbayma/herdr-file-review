@@ -8,21 +8,36 @@
 // imagens nem diff), textos em português, a pasta do cabeçalho é relativa à raiz do git, o
 // editor é o primeiro de shared("better-files.editors"), e o TextButton só tem rótulo e tooltip.
 // Em .md/.markdown a barra alterna "Formatado" (ui/preview.js) e "Cru" (ui/raw.js).
+// As teclas da caixa de comentário (Esc, Cmd/Ctrl+Enter) e o on_size_change vêm de
+// mods/reviewer 0.6.0 (main.js: render) Apache License 2.0 (changes original) + MIT (Vytas
+// Gavelis).
+//
+// Comments: a click on a line opens the comment box (ui/composer.js), and what's added is a
+// draft in shared("file-review.drafts") (lib/drafts.js) until it's sent or dropped. The
+// footer counts the drafts of every file this panel showed; a file opened with drafts from
+// before this panel shows a banner. When the file changes on disk, the comments and the open
+// box follow their lines (lib/anchor.js).
 import { div } from "gpui-kit";
 import { h_flex, ScrollHandle, v_flex, VirtualListScrollHandle } from "gpui-base";
 import { checking, exec, layout, nextCommand, notify, panes, props, readTextFile, run, setShared, shared, theme, window } from "herdr";
 import { baseName, fileLinesOf, isMarkdown, parentOf, viewable } from "../lib/model.js";
 import { MOD, PANELS, fileKey } from "../lib/panels.js";
+import { clearFiles, commentsFor, removeIds } from "../lib/drafts.js";
 import { languageOf } from "../syntax.js";
 import { blockOfLine } from "../lib/blocks.js";
+import { canComment, clickLines, commentFile, deleteComment, drafts, dropped, editComment, fileComments, oldComments, opened, panelFiles, pruneClosedTabs, pruneDrafts, reanchorAll, saveComment, saveDrafts } from "./comments.js";
+import { Composer, composerView } from "./composer.js";
 import { blocksOf, dropImageCopies, previewView, readMarkdownImages } from "./preview.js";
-import { colorLater, colorStep, lineRows, rawView, rowOfLine } from "./raw.js";
+import { buildItems, colorLater, colorStep, lineRows, rawView, rowHeight, rowOfLine } from "./raw.js";
 
 const READ_MS = 2000; // As better-files' default refresh.file.
 const HEADS = "pane-heads";
 const EDITORS = "better-files.editors";
 const ICON = "mods/file-review/icons/file.svg";
 const TEXT = { caption: 11, small: 12, body: 13 };
+const NARROW = 600; // A panel narrower than this has the comment box as a strip under the view.
+
+const comments = (n) => `${n} ${n === 1 ? "comentário" : "comentários"}`;
 
 function Message(text) {
   const t = theme();
@@ -59,9 +74,18 @@ export class Panel {
     this.text = undefined;
     this.problem = null;
     this.reading = null;
-    this.lines = [];
+    this.lines = []; // as shown (tabs expanded)
+    this.source = []; // as they are, for quotes and re-anchoring
+    this.textSeq = 0; // bumped with every new text
     this.rows = [];
+    this.items = []; // the raw list: rows and comments (buildItems)
+    this.sizes = [];
+    this.itemsKey = null;
     this.runs = null;
+    this.width = 0;
+    this.openedAt = new Map(); // fileKey -> when this panel first showed it
+    this.confirmDiscard = false;
+    this.prunedTabs = false;
     this.root = null; // the file's git root, else its folder
     this.pane = null; // this pane, once panes() lists it
     this.scrollTo = null; // a line to bring into view once the text is in
@@ -69,7 +93,9 @@ export class Panel {
     this.previewScroll = ScrollHandle.new();
     this.modes = new Map(); // fileKey -> "preview" | "raw", for this panel's life
     this.focus = cx.focus_handle();
+    this.composer = new Composer({ home: this.focus, onSubmit: (cx) => saveComment(this, cx), onChange: (cx) => cx.notify() });
     if (checking()) return;
+    cx.timer.after(1, () => pruneDrafts());
     // "focusable": pane.go onto this pane sends "focus".
     cx.spawn(async (cx) => {
       for (;;) {
@@ -79,6 +105,7 @@ export class Panel {
       }
     });
     cx.timer.every(READ_MS, (cx) => {
+      if (!this.prunedTabs) this.prunedTabs = pruneClosedTabs(this);
       this.readFile(cx);
       readMarkdownImages(this, cx);
       this.publishHead();
@@ -103,10 +130,12 @@ export class Panel {
       this.reading = null;
       this.problem = null;
       this.root = null;
+      this.composer.reset();
       this.setText(undefined, cx);
       this.findRoot(cx);
       this.publishHead();
     }
+    opened(this);
     this.scrollTo = this.line ?? (changed ? 1 : null);
     if (changed) this.readFile(cx);
     else this.revealLine(cx);
@@ -141,8 +170,11 @@ export class Panel {
     this.text = text;
     const lines = text === undefined ? [] : fileLinesOf(text);
     this.lines = lines;
+    this.source = text === undefined ? [] : text.split("\n").map((line) => line.replace(/\r$/, ""));
+    this.textSeq++;
     this.rows = lineRows(lines);
     this.runs = null;
+    if (text !== undefined) reanchorAll(this);
     if (!lines.length) return;
     colorLater(this, lines, languageOf(this.file.path), {
       live: () => this.lines === lines,
@@ -192,8 +224,23 @@ export class Panel {
       return;
     }
     if (!this.rows.length) return;
-    this.scroll.scroll_to_item(rowOfLine(this.rows, this.scrollTo), this.line ? "center" : "top");
+    this.scroll.scroll_to_item(rowOfLine(this.rawItems(), this.scrollTo), this.line ? "center" : "top");
     this.scrollTo = null;
+  }
+
+  // The raw list's items, rebuilt when the text, the file's comments, the comment being
+  // edited (shown as it's typed) or the width changed.
+  rawItems() {
+    const list = fileComments(this);
+    const live = this.composer.editing ? { id: this.composer.editing, text: this.composer.text } : null;
+    const key = JSON.stringify([this.textSeq, list, live, this.width, rowHeight()]);
+    if (key !== this.itemsKey) {
+      this.itemsKey = key;
+      const { items, sizes } = buildItems(this.rows, list, { live, width: this.width });
+      this.items = items;
+      this.sizes = sizes;
+    }
+    return this.items;
   }
 
   findRoot(cx) {
@@ -314,6 +361,20 @@ export class Panel {
           .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(head.detail)),
       )
       .child(div().flex_1())
+      .when(canComment(this), (el) =>
+        el.child(
+          TextButton({
+            id: "fr-comment-file",
+            label: "Comentar arquivo",
+            tooltip: "Comentar o arquivo inteiro",
+            onClick: (cx) => {
+              commentFile(this, cx);
+              // The whole-file comments are at the top of the raw list.
+              if (this.composer.target?.whole && this.mode() === "raw") this.scroll.scroll_to_item(0);
+            },
+          }),
+        ),
+      )
       .when(isMarkdown(file?.path ?? ""), (el) =>
         el
           .child(this.modeButton("fr-mode-preview", "Formatado", "preview", t))
@@ -347,12 +408,109 @@ export class Panel {
     if (this.problem) return Message(this.problem);
     if (this.text === undefined) return Message("Carregando…");
     if (this.mode() === "preview") return previewView(this, cx);
-    return rawView(this, { listId: `fr-raw-${this.tab}`, language: languageOf(this.file.path), mark: this.line });
+    this.rawItems();
+    return rawView(this, {
+      listId: `fr-raw-${this.tab}`,
+      language: languageOf(this.file.path),
+      mark: this.line,
+      target: this.composer.lines(),
+      onLine: (n, cx) => clickLines(this, n, n, cx),
+      onComment: (id, cx) => {
+        if (id !== this.composer.editing) editComment(this, id, cx);
+      },
+    });
+  }
+
+  // "N comentários de antes · Descartar": the Descartar drops those, on this file only.
+  banner(t, old) {
+    return h_flex()
+      .id("fr-old")
+      .flex_none()
+      .px(10)
+      .py(4)
+      .gap(4)
+      .items_center()
+      .border_b(1)
+      .border_color(t.border)
+      .bg(t.raised)
+      .text_size(TEXT.small)
+      .text_color(t.dim)
+      .child(`${comments(old.length)} de antes ·`)
+      .child(
+        TextButton({
+          id: "fr-old-discard",
+          label: "Descartar",
+          tooltip: "Descartar os comentários de antes neste arquivo",
+          onClick: (cx) => {
+            const key = fileKey(this.file);
+            saveDrafts(removeIds(drafts(), old.map((c) => ({ key, id: c.id }))));
+            dropped(this, cx);
+          },
+        }),
+      );
+  }
+
+  // The drafts of every file this panel showed: their count, and Descartar (asked first).
+  footer(t, count) {
+    const ask = this.confirmDiscard;
+    const answer = (yes) => (cx) => {
+      this.confirmDiscard = false;
+      if (yes) {
+        saveDrafts(clearFiles(drafts(), panelFiles(this)));
+        dropped(this, cx);
+      }
+      cx.notify();
+    };
+    return h_flex()
+      .id("fr-footer")
+      .h(32)
+      .flex_none()
+      .px(10)
+      .gap(6)
+      .items_center()
+      .border_t(1)
+      .border_color(t.border)
+      .text_size(TEXT.small)
+      .when(!ask, (el) =>
+        el
+          .child(div().text_color(t.dim).child(comments(count)))
+          .child(div().flex_1())
+          .child(
+            TextButton({
+              id: "fr-discard",
+              label: "Descartar",
+              tooltip: "Descartar os comentários deste painel",
+              onClick: (cx) => {
+                this.confirmDiscard = true;
+                cx.notify();
+              },
+            }),
+          ),
+      )
+      .when(ask, (el) =>
+        el
+          .child(div().text_color(t.foreground).child(`Descartar ${comments(count)}?`))
+          .child(div().flex_1())
+          .child(TextButton({ id: "fr-discard-yes", label: "Sim", onClick: answer(true) }))
+          .child(TextButton({ id: "fr-discard-no", label: "Não", onClick: answer(false) })),
+      );
   }
 
   render(cx) {
     if (!checking()) this.follow(cx);
     const t = theme();
+    const boxed = this.composer.isOpen() && canComment(this);
+    const docked = this.width > 0 && this.width < NARROW;
+    const box = () =>
+      composerView(this.composer, t, {
+        onAdd: (cx) => saveComment(this, cx),
+        onCancel: (cx) => this.composer.close(cx),
+        onDelete: (cx) => deleteComment(this, cx),
+        docked,
+      });
+    const old = canComment(this) ? oldComments(this) : [];
+    const count = this.file ? commentsFor(drafts(), panelFiles(this)).length : 0;
+    if (!count && this.confirmDiscard) this.confirmDiscard = false;
     return v_flex()
       .id("file-review")
       .relative()
@@ -364,7 +522,37 @@ export class Panel {
       .text_color(t.foreground)
       .text_size(TEXT.body)
       .track_focus(this.focus)
+      .on_size_change((size, cx) => {
+        if (size.width === this.width) return;
+        this.width = size.width;
+        cx.notify();
+      })
+      .on_key_down((e, cx) => {
+        if (e.key === "escape" && this.composer.isOpen()) {
+          this.composer.close(cx);
+          cx.stop_propagation();
+        } else if (e.key === "escape" && this.confirmDiscard) {
+          this.confirmDiscard = false;
+          cx.stop_propagation();
+          cx.notify();
+        } else if (e.key === "enter" && (e.modifiers?.platform || e.modifiers?.control) && this.composer.isOpen()) {
+          saveComment(this, cx);
+          cx.stop_propagation();
+        }
+      })
       .child(this.bar(t))
-      .child(this.body(cx));
+      .when(old.length > 0, (el) => el.child(this.banner(t, old)))
+      .child(
+        v_flex()
+          .id("fr-body")
+          .flex_1()
+          .min_h(0)
+          .min_w(0)
+          .relative()
+          .child(this.body(cx))
+          .when(boxed && !docked, (el) => el.child(box())),
+      )
+      .when(boxed && docked, (el) => el.child(box()))
+      .when(count > 0, (el) => el.child(this.footer(t, count)));
   }
 }
