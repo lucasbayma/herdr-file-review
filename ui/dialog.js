@@ -13,6 +13,10 @@
 // Enter or Cmd+Enter sends, Esc closes. Commands: "file-review.send", "file-review.close". The
 // panel leaves both to this dialog while it's up: the dialog marks PanelState.dialog closed when
 // it goes (see dialogUp in ui/panel.js).
+// A send or a start under way holds the dialog up: Esc, Cancelar and file-review.close wait. A
+// copy that closes loses every task, timer and promise callback it started (checked live: not even
+// a .then on hc() runs afterwards), so a close it can't refuse (a click beside it, overlay.close,
+// its tab or the app going) settles the work in close() on the spot, never in silence (settle).
 //
 // Copiado de mods/reviewer 0.6.0 (dialog.js) Apache License 2.0 (changes original) + MIT (Vytas
 // Gavelis), com mudanças: os candidatos são os agentes da tab do painel (tabAgents), com o padrão
@@ -23,7 +27,7 @@
 import { div } from "gpui-kit";
 import { h_flex, Popover, Textarea, TextareaState, v_flex } from "gpui-base";
 import { agents, checking, closeOverlay, hc, knownAgents, nextCommand, notify, panes, props, run, setShared, settings, shared, spaces, theme } from "herdr";
-import { MOD, PANELS, fileKey } from "../lib/panels.js";
+import { MOD, PANELS, fileKey, withDialog } from "../lib/panels.js";
 import { removeIds } from "../lib/drafts.js";
 import { byteLength, withNote } from "../lib/message.js";
 import { defaultTarget, tabAgents } from "../lib/target.js";
@@ -126,27 +130,48 @@ export class Dialog {
     return withNote(this.context, this.note);
   }
 
-  // Closes this dialog. The panel's mark goes first: the keypress that closed it reaches the panel too.
+  // Closes this dialog, unless a send or a start is under way. The panel's mark goes first: the
+  // keypress that closed it reaches the panel too.
   dismiss() {
-    if (this.closed) return;
+    if (this.closed || this.sending) return;
     this.closed = true;
     this.markClosed();
     if (this.overlay) closeOverlay(this.overlay);
   }
 
-  // The View's close (Esc, a click beside it, the app quitting).
+  // The View's close (Esc, a click beside it, overlay.close, the tab or the app going).
   close() {
+    if (!this.closed) this.settle();
     this.closed = true;
     this.markClosed();
+  }
+
+  // Gone while a send or a start was under way, with no task left to finish it.
+  // - sending: hc send already ran, and a started process runs to the end, so the message is on its
+  //   way: the drafts it carries go now, as they would have, and a toast says the end wasn't seen.
+  // - starting: the agent's pane is open, but nothing waits for it any more: the message isn't
+  //   sent, the drafts stay, and a toast says so (sending again finds that agent in the tab).
+  settle() {
+    if (this.sending === "sending" && this.delivering) {
+      this.dropSent();
+      notify({ title: `Enviado para ${name(this.delivering)}`, body: "A janela fechou antes da confirmação; confira no agente.", level: "info" });
+    } else if (this.sending === "starting") {
+      const who = this.starting?.name ?? "O agente";
+      notify({ title: `${who} foi aberto nesta tab, mas a mensagem não foi enviada`, body: "A janela fechou antes de ele ficar pronto. Os comentários continuam como rascunho.", level: "warning" });
+    }
+    this.sending = null;
+  }
+
+  dropSent() {
+    if (this.ids.length) saveDrafts(removeIds(drafts(), this.ids.map((x) => ({ key: fileKey(x), id: x.id }))));
   }
 
   markClosed() {
     if (this.marked || checking()) return;
     this.marked = true;
-    const all = /** @type {Record<string, any>} */ (shared(PANELS) ?? {});
-    const state = all[this.tab];
-    if (!state?.dialog || state.dialog.id !== this.overlay) return;
-    setShared(PANELS, { ...all, [this.tab]: { ...state, dialog: { ...state.dialog, closed: Date.now() } } });
+    const all = /** @type {Record<string, any>} */ (shared(PANELS));
+    const mark = all?.[this.tab]?.dialog;
+    if (mark?.id === this.overlay) setShared(PANELS, withDialog(all, this.tab, { ...mark, closed: Date.now() }));
   }
 
   send(cx) {
@@ -176,16 +201,20 @@ export class Dialog {
   deliver(agent, force, cx) {
     const text = this.text();
     this.sending = "sending";
+    this.delivering = agent;
     this.error = null;
     cx.spawn(async (cx) => {
       const r = await hc(["send", ...(force ? ["--force"] : []), agent.address, text]).catch((e) => ({ code: 1, stdout: "", stderr: String(e) }));
       this.sending = null;
       this.starting = null;
+      this.delivering = null;
       if (r.code === 0) {
-        if (this.ids.length) saveDrafts(removeIds(drafts(), this.ids.map((x) => ({ key: fileKey(x), id: x.id }))));
+        this.dropSent();
         this.dismiss();
         notify({ title: `Enviado para ${name(agent)}`, body: this.title || undefined, level: "success" });
-        run("pane.focus", { terminal: agent.address });
+        try {
+          run("pane.focus", { terminal: agent.address });
+        } catch {}
         return;
       }
       this.error = failure(r) || "O hc send falhou. A mensagem não foi enviada.";
@@ -306,22 +335,19 @@ export class Dialog {
     const whom = target?.agent ?? target?.gone;
     const where = this.space()?.machine ? `em ${this.space().machine}` : "nesta máquina";
     const nobody = !target && this.known !== null;
-    const hint = this.sending === "starting"
-      ? `Iniciando ${this.starting?.name ?? "o agente"} nesta tab… a mensagem vai quando ele estiver pronto.`
-      : this.confirm && target?.agent
-        ? `${name(target.agent)} está ${statusText(target.agent)}. Enviar mesmo assim?`
-        : target?.gone
-          ? `${name(target.gone)} não está nesta tab.`
-          : target?.start
-            ? `Abre ${target.start.name} nesta tab e envia quando estiver pronto.`
-            : whom
-              ? `Cmd+Enter envia · vai para ${name(whom)} como uma mensagem`
-              : "Cmd+Enter envia";
+    const hint = (() => {
+      if (this.sending === "starting") return `Iniciando ${this.starting?.name ?? "o agente"} nesta tab… a mensagem vai quando ele estiver pronto.`;
+      if (this.sending === "sending") return `Enviando para ${name(this.delivering)}…`;
+      if (this.confirm && target?.agent) return `${name(target.agent)} está ${statusText(target.agent)}. Enviar mesmo assim?`;
+      if (target?.gone) return `${name(target.gone)} não está nesta tab.`;
+      if (target?.start) return `Abre ${target.start.name} nesta tab e envia quando estiver pronto.`;
+      return whom ? `Cmd+Enter envia · vai para ${name(whom)} como uma mensagem` : "Cmd+Enter envia";
+    })();
     const primary = this.sending === "sending" ? "Enviando…" : this.sending === "starting" ? "Iniciando…" : this.confirm ? "Enviar mesmo assim" : target?.start ? "Iniciar agente e enviar" : "Enviar";
     return v_flex().id("fr-send-dialog").track_focus(this.handle)
       .on_key_down((e, cx) => {
         if (e.key === "escape") {
-          this.dismiss();
+          this.dismiss(); // waits while a send is under way
           cx.stop_propagation();
         } else if (e.key === "enter" && (e.modifiers?.platform || e.modifiers?.control)) {
           this.send(cx);
@@ -368,7 +394,7 @@ export class Dialog {
       .when(Boolean(this.error), (el) => el.child(div().text_size(11.5).text_color(t.ansi1).whitespace_normal().child(this.error)))
       .child(h_flex().items_center().gap(8)
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(this.confirm || target?.gone ? t.blocked : t.dim).child(hint))
-        .child(button("fr-send-cancel", "Cancelar", false, () => this.dismiss()))
+        .child(button("fr-send-cancel", "Cancelar", false, () => this.dismiss(), Boolean(this.sending)))
         .child(button("fr-send-go", primary, true, (_e, cx) => this.send(cx), Boolean(this.sending) || nobody)));
   }
 }

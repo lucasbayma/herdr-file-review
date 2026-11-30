@@ -27,7 +27,7 @@ import { div } from "gpui-kit";
 import { h_flex, ScrollHandle, v_flex, VirtualListScrollHandle } from "gpui-base";
 import { checking, exec, layout, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setShared, shared, theme, window } from "herdr";
 import { baseName, fileLinesOf, isMarkdown, parentOf, viewable } from "../lib/model.js";
-import { MOD, PANELS, fileKey } from "../lib/panels.js";
+import { MOD, PANELS, fileKey, withDialog } from "../lib/panels.js";
 import { clearFiles, commentsFor, quoteOf, removeIds } from "../lib/drafts.js";
 import { askTitle, buildMessage, messageTitle } from "../lib/message.js";
 import { languageOf } from "../syntax.js";
@@ -312,8 +312,7 @@ export class Panel {
       return;
     }
     this.dialogId = id;
-    const all = /** @type {Record<string, any>} */ (shared(PANELS) ?? {});
-    if (all[this.tab]) setShared(PANELS, { ...all, [this.tab]: { ...all[this.tab], dialog: { id, closed: null } } });
+    setShared(PANELS, withDialog(/** @type {any} */ (shared(PANELS)), this.tab, { id, closed: null }));
   }
 
   // Whether the send dialog this panel opened is up, or closed a moment ago (the keypress that

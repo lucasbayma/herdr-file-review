@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fileKey, openState, pendingOf, pruneTabs } from "../lib/panels.js";
+import { fileKey, openState, pendingOf, pruneTabs, withDialog } from "../lib/panels.js";
 
 test("openState acumula arquivos sem repetir", () => {
   const a = { path: "/a", on: null }, b = { path: "/b", on: "vm" };
@@ -33,4 +33,24 @@ test("pruneTabs tira só tabs locais que sumiram", () => {
   assert.deepEqual(Object.keys(pruneTabs(panels, ["t1", "vm/t3"])), ["t1", "vm/t3", "vm/t4"]);
   assert.deepEqual(pruneTabs(undefined, ["t1"]), {});
   assert.equal(Object.keys(panels).length, 4);
+});
+
+// Correção 1 da Tarefa 6: um Cmd+clique com a janela de envio aberta não pode apagar a marca dela
+// (nem outro campo que o openState não conhece).
+test("openState guarda os campos que não são dele", () => {
+  const a = { path: "/a", on: null }, b = { path: "/b", on: null };
+  const prev = { ...openState(undefined, { file: a, line: 1, origin: "p1", now: 5 }), dialog: { id: "o1", closed: null }, extra: 7 };
+  const s = openState(prev, { file: b, line: 2, origin: "p2", now: 6 });
+  assert.deepEqual(s, { file: b, line: 2, origin: "p2", files: ["\u0000/a", "\u0000/b"], seq: 6, dialog: { id: "o1", closed: null }, extra: 7 });
+  assert.equal(prev.seq, 5);
+});
+test("withDialog grava a marca na entrada da tab e cria a entrada que falta", () => {
+  const s = openState(undefined, { file: { path: "/a", on: null }, line: null, origin: "p1", now: 1 });
+  const all = { t1: s, t2: s };
+  const next = withDialog(all, "t1", { id: "o9", closed: null });
+  assert.deepEqual(next.t1, { ...s, dialog: { id: "o9", closed: null } });
+  assert.equal(next.t2, s);
+  assert.equal(all.t1.dialog, undefined);
+  assert.deepEqual(withDialog(next, "t1", { id: "o9", closed: 42 }).t1.dialog, { id: "o9", closed: 42 });
+  assert.deepEqual(withDialog(undefined, "t3", { id: "o1", closed: null }), { t3: { dialog: { id: "o1", closed: null } } });
 });
