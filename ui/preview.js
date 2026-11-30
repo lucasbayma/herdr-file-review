@@ -1,0 +1,346 @@
+// The formatted view of a Markdown file: its blocks (lib/blocks.js) drawn as rendered text,
+// code blocks, and pictures, in a scrolling column.
+//
+// Copiado de mods/better-files 1.7.0 (views/viewer.js: previewBlocks, markdownSources,
+// readMarkdownImages, followLink, previewImage, previewImages, previewCode, previewView, dropCopies;
+// views/ui.js: Markdown; files/shell/posix.js: COPY_IMAGE, FETCH_IMAGE, e o webName do viewer),
+// com mudanças: os blocos vêm de previewBlocks e o H1/H2 é separado por splitHeading, são
+// funções que recebem o painel (`view`), as cópias de imagem ficam em mods/file-review/.cache
+// (só em macOS/Linux: sh e curl), um link para outro arquivo local abre pelo openFileReview na
+// mesma tab, os blocos de código ganham cor pelo colorLater/colorStep do ui/raw.js, o botão de
+// copiar é um texto, e os textos estão em português.
+import { div, image } from "gpui-kit";
+import { h_flex, TextView, v_flex } from "gpui-base";
+import { appHome, exec, theme } from "herdr";
+import { baseName, isImage, parentOf, resolvePath } from "../lib/model.js";
+import { previewBlocks, splitHeading } from "../lib/blocks.js";
+import { openFileReview } from "../open.js";
+import { WHOLE_FILE_LINES, fenceLanguage, syntaxColors } from "../syntax.js";
+import { codeFont, codeSize, colorLater, colorStep, rowHeight } from "./raw.js";
+
+const CHAR_WIDTH = 0.62; // Of the code font's size, to size the sideways scroll.
+const TEXT = { caption: 11, small: 12, body: 13 };
+const CACHE = "mods/file-review/.cache";
+const COPIED_MS = 1500;
+const BUSY = 75; // COPY_IMAGE's exit code for a picture that changed while it was copied.
+
+// $1 the file, $2 the cache folder, $3 the name's start, $4 its extension, $5 the copy this one
+// replaces (removed once the new one is in; with none, every other copy under the same start
+// goes). Prints the copy's name, made of the picture's checksum, so a changed picture is new.
+const COPY_IMAGE = `sum=$(cksum < "$1") || exit 1
+name="$3-\${sum%% *}-\${sum##* }.$4"; copy="$2/$name"
+if [ ! -e "$copy" ]; then
+  trap 'rm -f -- "$copy.part"' EXIT
+  mkdir -p -- "$2" && cp -- "$1" "$copy.part" || exit 1
+  [ "$(cksum < "$copy.part")" = "$sum" ] || exit ${BUSY}
+  mv -f -- "$copy.part" "$copy" || exit 1
+fi
+if [ -n "$5" ]; then set -- "$5"; else set -- "$2/$3"-[0-9]*; fi
+for old in "$@"; do [ "$old" = "$copy" ] || [ ! -e "$old" ] || rm -f -- "$old"; done
+printf %s "$name"`;
+
+// $1 a picture's web address, $2 its copy without an extension. A copy under a day old is used
+// as it is; otherwise it's downloaded (5 MB and 20 s at most) and named by the type the server
+// gives. Prints the copy's path.
+const FETCH_IMAGE = `for c in "$2".*; do case "$c" in *.part) continue;; esac; [ -f "$c" ] && [ -n "$(find "$c" -mmin -1440)" ] && { printf %s "$c"; exit 0; }; done
+mkdir -p -- "$(dirname -- "$2")" && t="$2.part" || exit 1
+type=$(curl -fsSL --max-time 20 --max-filesize 5000000 -o "$t" -w '%{content_type}' -- "$1") || exit 1
+case "$type" in *svg*) e=svg;; *png*) e=png;; *jpeg*|*jpg*) e=jpg;; *gif*) e=gif;; *webp*) e=webp;; *) exit 1;; esac
+mv -f -- "$t" "$2.$e" && printf %s "$2.$e"`;
+
+const absolute = (copy) => (copy ? `${appHome()}/${copy}` : "");
+const extension = (path) => path.split(".").pop().toLowerCase();
+
+// A short, stable name for a web address, so the same badge is one file in the cache.
+const webName = (url) => {
+  let hash = 2166136261;
+  for (let i = 0; i < url.length; i++) hash = Math.imul(hash ^ url.charCodeAt(i), 16777619);
+  return `web-${(hash >>> 0).toString(16)}`;
+};
+
+// Rendered Markdown, selectable, in Herdr's own TextView.
+const Markdown = (id, text) => TextView.markdown(id, text).text_size(TEXT.body).w_full().min_w(0).scrollable(false).selectable(true);
+
+function Message(text) {
+  const t = theme();
+  return div().flex_none().p(8).text_size(TEXT.small).whitespace_normal().text_color(t.dim).child(text);
+}
+
+// Split once per version of the file.
+export function blocksOf(view) {
+  const key = `${view.file.path}\0${view.text}`;
+  if (view.blocksKey !== key) {
+    view.blocksKey = key;
+    view.blocks = previewBlocks(view.text ?? "", parentOf(view.file.path));
+  }
+  return view.blocks;
+}
+
+// The index of the block that holds a 1-based file line, for scrolling to it.
+export function blockOfLine(blocks, n) {
+  const at = blocks.findIndex((b) => b.from <= n && n < b.from + Math.max(b.count, 1));
+  return at >= 0 ? at : n > (blocks.at(-1)?.from ?? 0) ? blocks.length - 1 : 0;
+}
+
+const markdownSources = (view) =>
+  blocksOf(view).flatMap((block) => (block.type === "image" ? [block] : block.type === "images" ? block.rows.flatMap((row) => row.items) : []));
+
+// The cache's name for this tab's picture copies.
+const slug = (view) => `${String(view.tab ?? "t").replace(/[^\w-]/g, "_")}`;
+
+// A Markdown file's pictures, copied into the cache, since Herdr only loads images from under
+// its own folder. One from this computer gets a name of its own for as long as the panel is
+// open, and is checked whenever the file is; the last copy stays on screen until the new one is
+// in. One from the web is downloaded once, and kept for a day under a name of its address.
+export function readMarkdownImages(view, cx) {
+  if (view.closed) return;
+  const file = view.file;
+  if (!file || view.text === undefined) return;
+  view.imageCopies ??= new Map();
+  view.imageShown ??= new Map();
+  view.imageCopying ??= new Set();
+  view.imageSlots ??= new Map();
+  for (const { path, url } of markdownSources(view)) {
+    const key = url ?? path;
+    if (!key || view.imageCopying.has(key) || (path && file.on) || (url && view.imageShown.has(key))) continue;
+    view.imageCopying.add(key);
+    if (url) {
+      const base = absolute(`${CACHE}/${webName(url)}`);
+      cx.spawn(async (cx) => {
+        const result = await exec("sh", ["-c", FETCH_IMAGE, "fetch-image", url, base], {}).catch(() => null);
+        view.imageCopying.delete(key);
+        const copy = result?.code === 0 ? result.stdout.trim() : "";
+        if (copy.startsWith(`${appHome()}/`)) view.imageCopies.set(key, copy.slice(appHome().length + 1));
+        view.imageShown.set(key, view.imageCopies.has(key));
+        cx.notify();
+      });
+      continue;
+    }
+    if (!view.imageSlots.has(path)) view.imageSlots.set(path, view.imageSlots.size + 1);
+    const start = `${slug(view)}-m${view.imageSlots.get(path)}`;
+    cx.spawn(async (cx) => {
+      const old = view.imageCopies.get(path);
+      const result = await exec("sh", ["-c", COPY_IMAGE, "copy-image", path, absolute(CACHE), start, extension(path), absolute(old)], { timeout: 10000 }).catch(() => null);
+      view.imageCopying.delete(path);
+      if (result?.code === BUSY) return;
+      const copy = result?.code === 0 ? `${CACHE}/${result.stdout.trim()}` : null;
+      if (copy && view.closed) {
+        exec("rm", ["-f", "--", absolute(copy)], {}).catch(() => {});
+        return;
+      }
+      if (copy) view.imageCopies.set(path, copy);
+      if (view.imageShown.get(path) !== Boolean(copy) || copy !== old) {
+        view.imageShown.set(path, Boolean(copy));
+        cx.notify();
+      }
+    });
+  }
+}
+
+// Removes this panel's own picture copies (never the web ones, which every panel shares).
+export async function dropImageCopies(view) {
+  view.closed = true;
+  const copies = [...(view.imageCopies ?? new Map())].filter(([key]) => !/^https?:/i.test(key)).map(([, copy]) => absolute(copy));
+  if (copies.length) await exec("rm", ["-f", "--", ...copies], {}).catch(() => {});
+}
+
+// A web link opens in the browser, a link to another file here opens it in this tab's panel,
+// and `#anchor` scrolls to the heading it names. Other schemes do nothing.
+export function followLink(view, url, cx) {
+  if (/^https?:\/\//i.test(url)) return cx.open_url(url);
+  if (url.startsWith("#")) {
+    let anchor = url.slice(1);
+    try {
+      anchor = decodeURIComponent(anchor);
+    } catch {}
+    const index = blocksOf(view).findIndex((block) => block.anchor === anchor.toLowerCase());
+    if (index >= 0) {
+      view.previewScroll.scroll_to_item(index);
+      cx.notify();
+    }
+    return;
+  }
+  const file = view.file;
+  const path = resolvePath(parentOf(file.path), url);
+  const pane = view.ownPane?.() ?? view.pane;
+  if (!path || path === file.path || isImage(path) || !pane) return;
+  openFileReview({ file: { path, on: file.on ?? null }, line: null, pane, tab: view.tab });
+}
+
+// One picture. In a row (`small`), one that's loading or missing shows its name in small dim
+// text instead of a message, so a row of badges stays a row.
+function previewImage(view, item, id, small = false) {
+  const t = theme();
+  const name = item.alt || baseName(item.path ?? item.url);
+  const note = (text) => (small ? div().flex_none().text_size(TEXT.caption).text_color(t.dim).child(text) : Message(text));
+  if (item.path && view.file.on) return note(`${name}: imagens de outra máquina não podem ser mostradas aqui.`);
+  const key = item.url ?? item.path;
+  const shown = view.imageShown?.get(key);
+  if (shown === false) return note(small ? name : `${name} não está disponível.`);
+  if (!shown) return note(small ? name : "Carregando…");
+  const picture = image(view.imageCopies.get(key))
+    .flex_none()
+    .max_w_full()
+    .when(Boolean(item.width), (el) => el.w(item.width))
+    .when(Boolean(item.height), (el) => el.h(item.height));
+  if (!item.href) return picture;
+  return div()
+    .id(id)
+    .flex_none()
+    .cursor_pointer()
+    .tooltip(item.href)
+    .on_click((_e, cx) => followLink(view, item.href, cx))
+    .child(picture);
+}
+
+// Lines of pictures, a row each: badges side by side, and a bullet where they were a list.
+function previewImages(view, block, i) {
+  const t = theme();
+  return v_flex()
+    .id(`fr-images-${i}`)
+    .w_full()
+    .min_w(0)
+    .flex_none()
+    .gap(6)
+    .children(
+      block.rows.map((row, r) =>
+        h_flex()
+          .w_full()
+          .min_w(0)
+          .flex_wrap()
+          .gap(6)
+          .items_center()
+          .when(row.bullet, (el) => el.child(div().flex_none().w(14).text_color(t.dim).child("•")))
+          .children(row.items.map((item, n) => previewImage(view, item, `fr-image-${i}-${r}-${n}`, true))),
+      ),
+    );
+}
+
+// A fenced block, drawn here rather than by TextView: the code font at the terminals' size,
+// the lexer's colours, the language at the top left and a copy button at the top right.
+function previewCode(view, block, i) {
+  const t = theme();
+  const SYNTAX = syntaxColors(t);
+  const lines = block.text.split("\n");
+  if (!block.runs && !block.queued) {
+    block.queued = true;
+    if (lines.length <= WHOLE_FILE_LINES)
+      colorLater(view, lines, fenceLanguage(block.lang), {
+        live: () => view.blocks?.includes(block),
+        done: (runs) => (block.runs = runs),
+      });
+  }
+  const blockRuns = block.runs ?? lines.map((line) => [{ text: line, kind: null }]);
+  const widest = lines.reduce((n, line) => Math.max(n, line.length), 0);
+  const copied = view.copiedCode === i;
+  return v_flex()
+    .id(`fr-code-${i}`)
+    .w_full()
+    .min_w(0)
+    .flex_none()
+    .rounded(6)
+    .border_1()
+    .border_color(t.border)
+    .bg(t.raised)
+    .child(
+      h_flex()
+        .h(26)
+        .pl(10)
+        .pr(6)
+        .items_center()
+        .justify_between()
+        .child(div().text_size(TEXT.caption).text_color(t.dim).child(block.lang || " "))
+        .child(
+          h_flex()
+            .id(`fr-code-copy-${i}`)
+            .h(20)
+            .flex_none()
+            .px(6)
+            .items_center()
+            .rounded(4)
+            .text_size(TEXT.caption)
+            .text_color(t.dim)
+            .tooltip("Copiar o código")
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              cx.write_to_clipboard(block.text);
+              view.copiedCode = i;
+              cx.timer.after(COPIED_MS, (cx) => {
+                if (view.copiedCode !== i) return;
+                view.copiedCode = null;
+                cx.notify();
+              });
+              cx.notify();
+            })
+            .child(copied ? "Copiado" : "Copiar"),
+        ),
+    )
+    .child(
+      div()
+        .id(`fr-code-lines-${i}`)
+        .w_full()
+        .overflow_x_scrollbar()
+        .px(10)
+        .pb(8)
+        .child(
+          v_flex()
+            .min_w(Math.ceil(widest * CHAR_WIDTH * codeSize()))
+            .font_family(codeFont())
+            .text_size(codeSize())
+            .children(
+              blockRuns.map((runs) =>
+                h_flex()
+                  .h(rowHeight())
+                  .items_center()
+                  .whitespace_nowrap()
+                  .children(
+                    runs.map((run) =>
+                      div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_color(SYNTAX[run.kind] ?? t.foreground)
+                        .child(run.text || " "),
+                    ),
+                  ),
+              ),
+            ),
+        ),
+    );
+}
+
+// The column of blocks. `#anchor` links scroll to their heading's block, a direct child of it.
+export function previewView(view, cx) {
+  const blocks = blocksOf(view);
+  const link = (url, cx) => followLink(view, url, cx);
+  const children = blocks.map((block, i) => {
+    if (block.type === "image") return previewImage(view, block, `fr-image-${i}`);
+    if (block.type === "images") return previewImages(view, block, i);
+    if (block.type === "code") return previewCode(view, block, i);
+    const id = `fr-md-${view.tab}-${i}`;
+    const markdown = (key, text) => Markdown(key, text).on_link_click(link);
+    // shortcut: style leading ATX headings; use native heading styles when TextView exposes them.
+    const section = i > 0 && /^ {0,3}#{1,6}(?:[ \t]|$)/.test(block.text);
+    const split = splitHeading(block);
+    if (!split) return markdown(id, block.text).when(section, (el) => el.mt(12));
+    return v_flex()
+      .when(section, (el) => el.mt(12))
+      .gap(10)
+      .child(div().border_b_1().border_color(theme().border).pb(5).child(markdown(id, split.head.text)))
+      .when(Boolean(split.body), (el) => el.child(markdown(`${id}-body`, split.body.text)));
+  });
+  // Code colouring runs on a timer, scheduled the way the panel's other async work is.
+  if (view.colorJobs?.length && !view.colorQueued) cx.timer.after(1, (cx) => colorStep(view, cx));
+  return v_flex()
+    .id(`fr-preview-${view.tab}`)
+    .flex_1()
+    .min_h(0)
+    .min_w(0)
+    .overflow_y_scrollbar()
+    .track_scroll(view.previewScroll)
+    .px(24)
+    .py(16)
+    .gap(12)
+    .children(children);
+}

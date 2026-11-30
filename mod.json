@@ -1,1 +1,1 @@
-{"place": "none", "focusable": true, "title": "File review", "link_handlers": [{"kind": "file", "pattern": "."}]}
+{"place": "none", "focusable": true, "title": "File review", "link_handlers": [{"kind": "file", "pattern": "."}], "palette": [{"title": "Alternar Formatado/Cru", "command": "file-review.toggle", "words": "markdown preview cru formatado"}]}

@@ -7,12 +7,14 @@
 // mudanças: o arquivo vem do estado da tab e não do registro de visualizadores, só texto (sem
 // imagens nem diff), textos em português, a pasta do cabeçalho é relativa à raiz do git, o
 // editor é o primeiro de shared("better-files.editors"), e o TextButton só tem rótulo e tooltip.
+// Em .md/.markdown a barra alterna "Formatado" (ui/preview.js) e "Cru" (ui/raw.js).
 import { div } from "gpui-kit";
-import { h_flex, v_flex, VirtualListScrollHandle } from "gpui-base";
+import { h_flex, ScrollHandle, v_flex, VirtualListScrollHandle } from "gpui-base";
 import { checking, exec, layout, nextCommand, notify, panes, props, readTextFile, run, setShared, shared, theme, window } from "herdr";
-import { baseName, fileLinesOf, parentOf, viewable } from "../lib/model.js";
+import { baseName, fileLinesOf, isMarkdown, parentOf, viewable } from "../lib/model.js";
 import { MOD, PANELS, fileKey } from "../lib/panels.js";
 import { languageOf } from "../syntax.js";
+import { blockOfLine, blocksOf, dropImageCopies, previewView, readMarkdownImages } from "./preview.js";
 import { colorLater, colorStep, lineRows, rawView, rowOfLine } from "./raw.js";
 
 const READ_MS = 2000; // As better-files' default refresh.file.
@@ -63,16 +65,21 @@ export class Panel {
     this.pane = null; // this pane, once panes() lists it
     this.scrollTo = null; // a line to bring into view once the text is in
     this.scroll = VirtualListScrollHandle.new();
+    this.previewScroll = ScrollHandle.new();
+    this.modes = new Map(); // fileKey -> "preview" | "raw", for this panel's life
     this.focus = cx.focus_handle();
     if (checking()) return;
     // "focusable": pane.go onto this pane sends "focus".
-    cx.spawn(async () => {
+    cx.spawn(async (cx) => {
       for (;;) {
-        if ((await nextCommand()) === "focus") this.focus.focus();
+        const command = await nextCommand();
+        if (command === "focus") this.focus.focus();
+        else if (command === "toggle") this.toggleMode(cx);
       }
     });
     cx.timer.every(READ_MS, (cx) => {
       this.readFile(cx);
+      readMarkdownImages(this, cx);
       this.publishHead();
     });
   }
@@ -123,6 +130,7 @@ export class Panel {
       if (same) return;
       this.problem = shown.problem ?? null;
       this.setText(shown.problem ? undefined : shown.text, cx);
+      readMarkdownImages(this, cx);
       this.revealLine();
       cx.notify();
     });
@@ -142,9 +150,38 @@ export class Panel {
     colorStep(this, cx);
   }
 
+  // "preview" or "raw": the formatted view is the default for a Markdown file, and the choice
+  // is kept per file.
+  mode() {
+    if (!this.file || !isMarkdown(this.file.path)) return "raw";
+    return this.modes.get(fileKey(this.file)) ?? "preview";
+  }
+
+  setMode(mode, cx) {
+    if (!this.file || !isMarkdown(this.file.path) || this.mode() === mode) return;
+    this.modes.set(fileKey(this.file), mode);
+    this.scrollTo = this.line ?? 1;
+    cx.timer.after(1, (cx) => {
+      this.revealLine();
+      cx.notify();
+    });
+    cx.notify();
+  }
+
+  toggleMode(cx) {
+    this.setMode(this.mode() === "preview" ? "raw" : "preview", cx);
+  }
+
   // The link's line in the middle of the view; a new file without one from the top.
   revealLine() {
-    if (this.scrollTo == null || !this.rows.length) return;
+    if (this.scrollTo == null) return;
+    if (this.mode() === "preview") {
+      if (this.text === undefined) return;
+      this.previewScroll.scroll_to_item(this.line ? blockOfLine(blocksOf(this), this.line) : 0);
+      this.scrollTo = null;
+      return;
+    }
+    if (!this.rows.length) return;
     this.scroll.scroll_to_item(rowOfLine(this.rows, this.scrollTo), this.line ? "center" : "top");
     this.scrollTo = null;
   }
@@ -191,6 +228,7 @@ export class Panel {
   }
 
   async close() {
+    await dropImageCopies(this);
     const heads = /** @type {any} */ (shared(HEADS)) ?? {};
     if (!this.pane || !(this.pane in heads)) return;
     const { [this.pane]: _gone, ...rest } = heads;
@@ -222,6 +260,28 @@ export class Panel {
     });
   }
 
+  // One half of the Formatado/Cru toggle: the shown one is lit.
+  modeButton(id, label, mode, t) {
+    const on = this.mode() === mode;
+    return h_flex()
+      .id(id)
+      .h(22)
+      .flex_none()
+      .px(8)
+      .items_center()
+      .rounded(4)
+      .text_size(TEXT.caption)
+      .text_color(on ? t.foreground : t.dim)
+      .when(on, (el) => el.bg(t.hover))
+      .cursor_pointer()
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.setMode(mode, cx);
+      })
+      .child(label);
+  }
+
   bar(t) {
     const head = this.head();
     const editor = this.editor();
@@ -242,6 +302,11 @@ export class Panel {
           .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(head.detail)),
       )
       .child(div().flex_1())
+      .when(isMarkdown(file?.path ?? ""), (el) =>
+        el
+          .child(this.modeButton("fr-mode-preview", "Formatado", "preview", t))
+          .child(this.modeButton("fr-mode-raw", "Cru", "raw", t)),
+      )
       .when(Boolean(editor), (el) =>
         el.child(
           TextButton({
@@ -265,10 +330,11 @@ export class Panel {
       );
   }
 
-  body() {
+  body(cx) {
     if (!this.file) return Message("Nenhum arquivo aberto neste painel.");
     if (this.problem) return Message(this.problem);
     if (this.text === undefined) return Message("Carregando…");
+    if (this.mode() === "preview") return previewView(this, cx);
     return rawView(this, { listId: `fr-raw-${this.tab}`, language: languageOf(this.file.path), mark: this.line });
   }
 
@@ -287,6 +353,6 @@ export class Panel {
       .text_size(TEXT.body)
       .track_focus(this.focus)
       .child(this.bar(t))
-      .child(this.body());
+      .child(this.body(cx));
   }
 }
