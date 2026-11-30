@@ -1,8 +1,8 @@
 # file-review
 
 Mod do Herdr.app (0.1.18) que abre um arquivo num painel à direita do terminal, na mesma
-tab. É para ler o que o agente escreveu sem sair do Herdr. (Comentários e envio ao agente
-vêm nas próximas versões.)
+tab. É para ler o que o agente escreveu, comentar linhas e mandar os comentários ao agente
+da tab, sem sair do Herdr.
 
 ## Uso
 
@@ -20,6 +20,39 @@ vêm nas próximas versões.)
   Files achou, como no `better-files`) e "×" para fechar.
 - O cabeçalho do pane mostra o nome do arquivo e a pasta relativa à raiz do repositório
   (com o cabeçalho `better-changes`, como no layout `estro`).
+
+## Comentar e enviar
+
+1. Abra um arquivo: Cmd+clique num caminho no terminal, ou um clique no **Files** (abaixo).
+2. Em `.md` a barra alterna **Formatado** e **Cru**. Clique numa linha (no Cru) ou num trecho
+   (no Formatado) para abrir a caixa de comentário. Os comentários ficam como rascunho, por
+   arquivo, até serem enviados ou descartados; o rodapé conta os de todos os arquivos que o
+   painel mostrou.
+3. "Enviar N comentários" no rodapé abre a janela de envio: escolha o agente da tab (ou
+   inicie um novo na tab), ajuste a instrução e envie. Clique direito numa linha (ou numa
+   linha de bloco de código) → "Perguntar agora" manda só aquelas linhas, sem rascunhos.
+
+## Comandos
+
+Aparecem na paleta e podem ser ligados a teclas no `keys.json`.
+
+- `file-review.send`: abre a janela de envio com os rascunhos. Com a janela aberta, envia.
+- `file-review.toggle`: alterna Formatado/Cru no painel (só em Markdown).
+- `file-review.close`: fecha o painel do arquivo. Com a janela de envio aberta, fecha só a
+  janela (e espera, se um envio estiver em andamento).
+
+## Files abre no painel
+
+Um clique no **Files** (`better-files`), o Enter numa linha da árvore e o Enter no filtro
+abrem o arquivo neste painel, na tab ativa, no terminal em foco (ou no primeiro terminal da
+tab). Imagens, PDFs, binários e Office, e qualquer falha, abrem como antes, na tab do
+`better-files`. O menu "Open in new tab" e os links dentro de um visualizador não mudam.
+
+Isso é um desvio de poucas linhas no `better-files` (`actions/open.js`, `views/tree.js`,
+`views/keys.js`, `views/filter.js`): uma cópia embutida da lógica de `open.js` /
+`lib/panels.js`, porque um mod não pode importar o código de outro. Atualizar o
+`better-files` apaga o desvio. Como reaplicar: `~/.config/herdr-app/AGENTS.local.md`, seção
+"Files abre no file-review (2026-11-29)".
 
 ## Instalação
 
