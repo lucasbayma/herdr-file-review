@@ -10,13 +10,18 @@
 // started in that tab, beside the terminal, once it's ready. Nothing goes to another tab.
 // The agent it opens with stays the target: should that agent leave the tab, sending says so
 // instead of going to another one.
-// Enter or Cmd+Enter sends, Esc closes. Commands: "file-review.send", "file-review.close". The
-// panel leaves both to this dialog while it's up: the dialog marks PanelState.dialog closed when
-// it goes (see dialogUp in ui/panel.js).
-// A send or a start under way holds the dialog up: Esc, Cancelar and file-review.close wait. A
-// copy that closes loses every task, timer and promise callback it started (checked live: not even
-// a .then on hc() runs afterwards), so a close it can't refuse (a click beside it, overlay.close,
-// its tab or the app going) settles the work in close() on the spot, never in silence (settle).
+// Enter or Cmd+Enter sends (Shift+Enter is a new line), Esc closes. Commands: "file-review.send",
+// "file-review.close". The panel leaves both to this dialog while it's up: the dialog marks
+// PanelState.dialog closed when it goes (see dialogUp in ui/panel.js).
+// A copy that closes loses every task, timer and promise callback it started (checked live: not
+// even a .then on hc() runs afterwards, and a task started with { owner: null } is cancelled too;
+// owning it by the panel's view is refused), so:
+// - A send under way holds the dialog up: Esc, Cancelar and file-review.close wait. hc send waits
+//   for text someone left typed in the agent's prompt; after SLOW_MS the dialog says so.
+// - A start under way (a new agent getting ready) is cancelled by Esc, Cancelar or
+//   file-review.close: the agent stays in the tab, the message isn't sent, the drafts stay.
+// - A close it can't refuse (a click beside it, overlay.close, its tab or the app going) settles
+//   the work in close() on the spot, never in silence (settle).
 //
 // Copiado de mods/reviewer 0.6.0 (dialog.js) Apache License 2.0 (changes original) + MIT (Vytas
 // Gavelis), com mudanças: os candidatos são os agentes da tab do painel (tabAgents), com o padrão
@@ -34,6 +39,7 @@ import { defaultTarget, tabAgents } from "../lib/target.js";
 import { drafts, saveDrafts } from "./comments.js";
 
 const READY_MS = 90000; // How long a new agent has to become idle.
+const SLOW_MS = 2000; // A send still going after this is likely waiting for the agent's prompt.
 const POLL_MS = 100;
 const BIG = 8 * 1024;
 const NEW = "new:"; // A pick of "new:<key>": start that known agent in this tab.
@@ -72,7 +78,10 @@ export class Dialog {
       this.confirm = false;
       cx.notify();
     });
-    this.input.on("submit", (_e, cx) => this.send(cx));
+    // Enter sends; Shift+Enter is the textarea's own new line, so its submit is ignored.
+    this.input.on("submit", (e, cx) => {
+      if (!(/** @type {any} */ (e))?.shift) this.send(cx);
+    });
     this.input.focus();
     cx.timer.after(600, () => this.input.focus());
     this.handle = cx.focus_handle();
@@ -92,7 +101,7 @@ export class Dialog {
       for (;;) {
         const c = await nextCommand();
         if (c === "send") this.send(cx);
-        else if (c === "close") this.dismiss();
+        else if (c === "close") this.dismiss(cx);
         cx.notify();
       }
     });
@@ -130,10 +139,17 @@ export class Dialog {
     return withNote(this.context, this.note);
   }
 
-  // Closes this dialog, unless a send or a start is under way. The panel's mark goes first: the
-  // keypress that closed it reaches the panel too.
-  dismiss() {
-    if (this.closed || this.sending) return;
+  // Closes this dialog (Esc, Cancelar, file-review.close), unless a send is under way: then it
+  // stays, and says what the send waits for. A start under way is cancelled (settle). The panel's
+  // mark goes first: the keypress that closed it reaches the panel too.
+  dismiss(cx = null) {
+    if (this.closed) return;
+    if (this.sending === "sending") {
+      this.slow = true;
+      cx?.notify();
+      return;
+    }
+    if (this.sending === "starting") this.settle("cancel");
     this.closed = true;
     this.markClosed();
     if (this.overlay) closeOverlay(this.overlay);
@@ -146,20 +162,23 @@ export class Dialog {
     this.markClosed();
   }
 
-  // Gone while a send or a start was under way, with no task left to finish it.
+  // Gone (or cancelled: why = "cancel") while a send or a start was under way, with no task left
+  // to finish it.
   // - sending: hc send already ran, and a started process runs to the end, so the message is on its
   //   way: the drafts it carries go now, as they would have, and a toast says the end wasn't seen.
   // - starting: the agent's pane is open, but nothing waits for it any more: the message isn't
   //   sent, the drafts stay, and a toast says so (sending again finds that agent in the tab).
-  settle() {
+  settle(why = "closed") {
     if (this.sending === "sending" && this.delivering) {
       this.dropSent();
       notify({ title: `Enviado para ${name(this.delivering)}`, body: "A janela fechou antes da confirmação; confira no agente.", level: "info" });
     } else if (this.sending === "starting") {
       const who = this.starting?.name ?? "O agente";
-      notify({ title: `${who} foi aberto nesta tab, mas a mensagem não foi enviada`, body: "A janela fechou antes de ele ficar pronto. Os comentários continuam como rascunho.", level: "warning" });
+      const body = why === "cancel" ? "O envio foi cancelado. Os comentários continuam como rascunho." : "A janela fechou antes de ele ficar pronto. Os comentários continuam como rascunho.";
+      notify({ title: `${who} foi aberto nesta tab, mas a mensagem não foi enviada`, body, level: "warning" });
     }
     this.sending = null;
+    this.starting = null;
   }
 
   dropSent() {
@@ -203,11 +222,19 @@ export class Dialog {
     this.sending = "sending";
     this.delivering = agent;
     this.error = null;
+    this.slow = false;
+    const at = (this.sentAt = Date.now());
+    cx.timer.after(SLOW_MS, (cx) => {
+      if (this.sending !== "sending" || this.sentAt !== at) return;
+      this.slow = true;
+      cx.notify();
+    });
     cx.spawn(async (cx) => {
       const r = await hc(["send", ...(force ? ["--force"] : []), agent.address, text]).catch((e) => ({ code: 1, stdout: "", stderr: String(e) }));
       this.sending = null;
       this.starting = null;
       this.delivering = null;
+      this.slow = false;
       if (r.code === 0) {
         this.dropSent();
         this.dismiss();
@@ -251,7 +278,7 @@ export class Dialog {
     const deadline = Date.now() + READY_MS;
     let address = null;
     const wait = cx.timer.every(POLL_MS, (cx) => {
-      if (this.closed) return wait.cancel();
+      if (this.closed || this.sending !== "starting") return wait.cancel();
       if (!address) {
         const pane = panes().find((p) => !before.has(p.pane) && p.tab === this.tab && p.terminal);
         if (pane) {
@@ -336,7 +363,7 @@ export class Dialog {
     const where = this.space()?.machine ? `em ${this.space().machine}` : "nesta máquina";
     const nobody = !target && this.known !== null;
     const hint = (() => {
-      if (this.sending === "starting") return `Iniciando ${this.starting?.name ?? "o agente"} nesta tab… a mensagem vai quando ele estiver pronto.`;
+      if (this.sending === "starting") return `Iniciando ${this.starting?.name ?? "o agente"}… a mensagem vai quando ele estiver pronto · Esc cancela`;
       if (this.sending === "sending") return `Enviando para ${name(this.delivering)}…`;
       if (this.confirm && target?.agent) return `${name(target.agent)} está ${statusText(target.agent)}. Enviar mesmo assim?`;
       if (target?.gone) return `${name(target.gone)} não está nesta tab.`;
@@ -347,7 +374,7 @@ export class Dialog {
     return v_flex().id("fr-send-dialog").track_focus(this.handle)
       .on_key_down((e, cx) => {
         if (e.key === "escape") {
-          this.dismiss(); // waits while a send is under way
+          this.dismiss(cx); // waits while a send is under way; cancels a start
           cx.stop_propagation();
         } else if (e.key === "enter" && (e.modifiers?.platform || e.modifiers?.control)) {
           this.send(cx);
@@ -392,9 +419,13 @@ export class Dialog {
       // A long paste can be slow, or cut short by some agents: say so above 8 KB.
       .when(size > BIG, (el) => el.child(div().text_size(11).text_color(t.blocked).whitespace_normal().child(`São ${(size / 1024).toFixed(0)} KB de texto colados no terminal do agente; alguns agentes ficam lentos ou cortam textos desse tamanho.`)))
       .when(Boolean(this.error), (el) => el.child(div().text_size(11.5).text_color(t.ansi1).whitespace_normal().child(this.error)))
+      // hc send waits for text someone left typed in the agent's prompt: say so, and what frees it.
+      .when(this.sending === "sending" && Boolean(this.slow), (el) =>
+        el.child(div().text_size(11.5).text_color(t.blocked).whitespace_normal()
+          .child(`${name(this.delivering)} ainda não recebeu: se há texto digitado no prompt dele, a mensagem entra quando esse texto for enviado ou apagado. A janela fecha quando o envio terminar.`)))
       .child(h_flex().items_center().gap(8)
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(this.confirm || target?.gone ? t.blocked : t.dim).child(hint))
-        .child(button("fr-send-cancel", "Cancelar", false, () => this.dismiss(), Boolean(this.sending)))
+        .child(button("fr-send-cancel", "Cancelar", false, (_e, cx) => this.dismiss(cx), this.sending === "sending"))
         .child(button("fr-send-go", primary, true, (_e, cx) => this.send(cx), Boolean(this.sending) || nobody)));
   }
 }
