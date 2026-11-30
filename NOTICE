@@ -13,8 +13,12 @@ Licensed under the Apache License, Version 2.0.
 
 Copied from Better Files 1.7.0: syntax.js, the Markdown preview
 (ui/preview.js), the line view (ui/raw.js), parts of the panel (ui/panel.js)
-and the Markdown helpers (lib/model.js, lib/blocks.js). Better Files' own
-NOTICE says it adapts behavior and code from Herdr Desktop's shipped Files mod.
+and the Markdown helpers (lib/model.js, lib/blocks.js). From Better Files'
+NOTICE (Herdr Mods, Copyright 2026 Tawsif Aqib):
+
+  Better Files adapts behavior and code from Herdr Desktop's shipped Files mod.
+  Herdr Desktop is available at https://github.com/herdrdev/herdr-app and is
+  licensed under the Apache License, Version 2.0.
 
 -------------------------------------------------------------------------------
 Reviewer (https://github.com/vytasgavelis/herdr-reviewer)
