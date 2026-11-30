@@ -57,3 +57,30 @@ test("remoto: pasta e ~ passam adiante", () => {
   assert.equal(fileFromLink({ kind: "file", raw: "~/a.md", path: null }, vm), null);
   assert.equal(fileFromLink({ kind: "file", raw: "a.md:3:7", path: null, line: 3 }, vm).file.path, "/h/r/a.md");
 });
+
+// Revisão final (#4): um binário sem extensão conhecida (.m4a, .sqlite, .woff2…) é reconhecido por
+// um NUL nos primeiros 8 KB. O script recebe o caminho como argumento posicional ($1), nunca
+// interpolado: nomes com espaço, aspas, `$(…)` ou um "-" no começo não mudam nada.
+import { SNIFF } from "../lib/route.js";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+const sniff = (path) => spawnSync("sh", ["-c", SNIFF, "sniff", path]).status;
+test("SNIFF: 0 para texto, 1 para binário", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fr-sniff-"));
+  const put = (name, data) => {
+    const p = join(dir, name);
+    writeFileSync(p, data);
+    return p;
+  };
+  assert.equal(sniff(put("a.md", "# texto\nção\n")), 0);
+  assert.equal(sniff(put("vazio", "")), 0);
+  assert.equal(sniff(put("latin1.txt", Buffer.from([0x61, 0xe7, 0xe3, 0x6f, 0x0a]))), 0);
+  assert.equal(sniff(put("a.m4a", Buffer.from([0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70]))), 1);
+  assert.equal(sniff(put("db.sqlite", Buffer.concat([Buffer.from("SQLite format 3"), Buffer.from([0])]))), 1);
+  // Um NUL depois dos primeiros 8 KB não conta: o painel mostra o aviso de binário.
+  assert.equal(sniff(put("tarde.log", Buffer.concat([Buffer.alloc(9000, 0x61), Buffer.from([0])]))), 0);
+  assert.equal(sniff(put("-x $(echo y) 'q\" e.bin", Buffer.from([1, 0, 2]))), 1);
+  assert.equal(sniff(put("-x $(echo y) 'q\" e.txt", "ok")), 0);
+});
