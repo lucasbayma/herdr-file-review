@@ -23,6 +23,7 @@ const CHAR_WIDTH = 0.62; // Of the code font's size, to size the sideways scroll
 const TEXT = { caption: 11, small: 12, body: 13 };
 const CACHE = "mods/file-review/.cache";
 const COPIED_MS = 1500;
+const RELEASE_MS = 600; // How long a pointer release stays the place of the selection after it.
 const BUSY = 75; // COPY_IMAGE's exit code for a picture that changed while it was copied.
 
 // $1 the file, $2 the cache folder, $3 the name's start, $4 its extension, $5 the copy this one
@@ -215,7 +216,7 @@ function previewImages(view, block, i) {
 
 // A fenced block, drawn here rather than by TextView: the code font at the terminals' size,
 // the lexer's colours, the language at the top left and a copy button at the top right.
-function previewCode(view, block, i, marked) {
+function previewCode(view, block, i, marked, commentable) {
   const t = theme();
   const SYNTAX = syntaxColors(t);
   const lines = block.text.split("\n");
@@ -291,9 +292,8 @@ function previewCode(view, block, i, marked) {
                 h_flex()
                   .id(`fr-code-${i}-${n}`)
                   .h(rowHeight())
-                  .cursor_pointer()
                   .when(marked.has(block.from + n), (el) => el.bg(alpha(t.accent, "33")))
-                  .on_click((_e, cx) => clickLines(view, block.from + n, block.from + n, cx))
+                  .when(commentable, (el) => el.cursor_pointer().on_click((_e, cx) => clickLines(view, block.from + n, block.from + n, cx)))
                   .items_center()
                   .whitespace_nowrap()
                   .children(
@@ -320,17 +320,37 @@ function cardItems(view) {
   });
 }
 
-// The "Comentar seleção" button: near where the pointer was released (view.chipAt, relative to
-// the preview's box), or at the top right when Herdr gave no position. It acts on mouse down,
-// since a press outside the text may clear the selection before a click would land.
+// The selection chip. view.sel = { from, to, owner } is the live selection of one Markdown piece
+// (owner: its key); it is cleared with the piece's own null, when the text, the mode or the file
+// change, and when commenting stops being allowed.
+export function clearSelection(view) {
+  view.sel = null;
+  view.chipAt = null;
+}
+
+// Opens the comment box on the selected lines.
+export function commentSelection(view, cx) {
+  const lines = view.sel;
+  if (!lines) return;
+  clearSelection(view);
+  openComment(view, { from: lines.from, to: lines.to }, cx);
+  cx.notify();
+}
+
+// A selection with no pointer position (select-all) is offered in the panel bar instead.
+export const selectionInBar = (view) => Boolean(view.sel) && !view.chipAt && canCommentHere(view);
+
+// The "Comentar seleção" button, near where the pointer was released (view.chipAt, relative to
+// the preview's box). It acts on mouse down, since a press outside the text may clear the
+// selection before a click would land.
 function selectionChip(view, t) {
   const at = view.chipAt;
-  const left = at ? Math.max(8, Math.min(at.x - 20, (view.width || 400) - 150)) : null;
+  const left = Math.max(8, Math.min(at.x - 20, (view.width || 400) - 150));
   return h_flex()
     .id("fr-selection-chip")
     .absolute()
-    .when(Boolean(at), (el) => el.left(left).top(Math.max(4, at.y + 10)))
-    .when(!at, (el) => el.right(12).top(8))
+    .left(left)
+    .top(Math.max(4, at.y + 10))
     .h(26)
     .px(10)
     .flex_none()
@@ -345,12 +365,8 @@ function selectionChip(view, t) {
     .tooltip("Comentar as linhas da seleção")
     .hover((s) => s.bg(t.hover))
     .on_mouse_down("left", (_e, cx) => {
-      const lines = view.sel;
       cx.stop_propagation();
-      if (!lines) return;
-      view.sel = null;
-      openComment(view, { from: lines.from, to: lines.to }, cx);
-      cx.notify();
+      commentSelection(view, cx);
     })
     .child("Comentar seleção");
 }
@@ -371,14 +387,19 @@ export function previewView(view, cx) {
   const marked = new Set();
   for (const s of spans) for (let n = s.from; n <= s.to; n++) marked.add(n);
   const color = alpha(t.accent, "33");
-  const onSelect = (piece) => (sel, cx) => {
+  if (!commentable && view.sel) clearSelection(view);
+  // A pointer release counts for the selection that follows it for a moment only.
+  const onSelect = (piece, key) => (sel, cx) => {
     const lines = sel?.range && commentable ? linesOfSelection(piece, sel.range) : null;
-    if (!lines && !view.sel) return;
-    view.sel = lines;
+    if (lines) {
+      if (view.chipAt && Date.now() - view.chipAt.t > RELEASE_MS) view.chipAt = null;
+      view.sel = { ...lines, owner: key };
+    } else if (view.sel?.owner === key) clearSelection(view);
+    else return;
     cx.notify();
   };
   const markdown = (key, piece) => {
-    let el = Markdown(key, piece.text).on_link_click(link).on_selection_change(onSelect(piece));
+    let el = Markdown(key, piece.text).on_link_click(link).on_selection_change(onSelect(piece, key));
     for (const s of spans) {
       const range = rangeOfLines(piece, s.from, s.to);
       if (range) el = el.highlight_range(range.start, range.end, color);
@@ -405,7 +426,7 @@ export function previewView(view, cx) {
   function blockView(block, i) {
     if (block.type === "image") return previewImage(view, block, `fr-image-${i}`);
     if (block.type === "images") return previewImages(view, block, i);
-    if (block.type === "code") return previewCode(view, block, i, marked);
+    if (block.type === "code") return previewCode(view, block, i, marked, commentable);
     const id = `fr-md-${view.tab}-${i}`;
     // shortcut: style leading ATX headings; use native heading styles when TextView exposes them.
     const section = i > 0 && /^ {0,3}#{1,6}(?:[ \t]|$)/.test(block.text);
@@ -426,7 +447,7 @@ export function previewView(view, cx) {
     .min_w(0)
     .relative()
     .on_mouse_up("left", (e, cx) => {
-      view.chipAt = e.local_position ?? null;
+      view.chipAt = e.local_position ? { x: e.local_position.x, y: e.local_position.y, t: Date.now() } : null;
       if (view.sel) cx.notify();
     })
     .child(
@@ -442,5 +463,5 @@ export function previewView(view, cx) {
         .gap(12)
         .children([...top.map(cardView), ...children]),
     )
-    .when(Boolean(view.sel) && commentable, (el) => el.child(selectionChip(view, t)));
+    .when(Boolean(view.sel) && Boolean(view.chipAt) && commentable, (el) => el.child(selectionChip(view, t)));
 }

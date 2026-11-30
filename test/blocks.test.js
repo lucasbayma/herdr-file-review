@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { previewBlocks, splitHeading } from "../lib/blocks.js";
+import { linesOfSelection, previewBlocks, rangeOfLines, splitHeading } from "../lib/blocks.js";
 
 test("blocos com linhas", () => {
   const b = previewBlocks("# T\n\npara um\npara dois\n\n```js\nx\n```", "/r");
@@ -79,8 +79,6 @@ test("cerca sem fechar vai até o fim", () => {
   assert.deepEqual(shape(b), [{ type: "text", from: 1, count: 1 }, { type: "code", from: 3, count: 2 }]);
 });
 
-import { linesOfSelection, rangeOfLines } from "../lib/blocks.js";
-
 const p = { text: "linha a\nlinha b\nlinha c", from: 10, count: 3 };
 test("linesOfSelection", () => {
   assert.deepEqual(linesOfSelection(p, { start: 8, end: 12 }), { from: 11, to: 11 });
@@ -97,4 +95,25 @@ test("rangeOfLines", () => {
   assert.deepEqual(rangeOfLines(p, 11, 11), { start: 8, end: 15 });
   assert.deepEqual(rangeOfLines(p, 9, 10), { start: 0, end: 7 });
   assert.equal(rangeOfLines(p, 13, 14), null);
+});
+test("rangeOfLines: várias linhas, teto e apêndice de referências", () => {
+  assert.deepEqual(rangeOfLines(p, 10, 12), { start: 0, end: 23 });
+  assert.deepEqual(rangeOfLines(p, 12, 99), { start: 16, end: 23 });
+  const withRefs = { ...p, text: `${p.text}\n\n[r]: http://x` };
+  assert.deepEqual(rangeOfLines(withRefs, 10, 99), { start: 0, end: 23 });
+  assert.equal(rangeOfLines(withRefs, 13, 13), null);
+});
+test("linesOfSelection: CRLF, corpo de título e marcação no começo da linha", () => {
+  const crlf = { text: "um\r\ndois\r\ntrês", from: 5, count: 3 };
+  assert.deepEqual(linesOfSelection(crlf, { start: 0, end: 2 }), { from: 5, to: 5 });
+  assert.deepEqual(linesOfSelection(crlf, { start: 4, end: 9 }), { from: 6, to: 6 });
+  assert.deepEqual(linesOfSelection(crlf, { start: 1, end: 14 }), { from: 5, to: 7 });
+  const { body } = splitHeading({ type: "text", text: "## Escopo\nO job roda\nmais texto", from: 12, count: 3 });
+  assert.equal(body.from, 13);
+  assert.deepEqual(linesOfSelection(body, { start: 12, end: 16 }), { from: 14, to: 14 });
+  assert.deepEqual(linesOfSelection(body, { start: 2, end: 5 }), { from: 13, to: 13 });
+  const list = { text: "- um\n- dois\n- três", from: 3, count: 3 };
+  assert.deepEqual(linesOfSelection(list, { start: 0, end: 4 }), { from: 3, to: 3 }); // starts on the "- "
+  assert.deepEqual(linesOfSelection(list, { start: 4, end: 9 }), { from: 4, to: 4 }); // starts on the "\n"
+  assert.deepEqual(linesOfSelection(list, { start: 1, end: 9 }), { from: 3, to: 4 });
 });

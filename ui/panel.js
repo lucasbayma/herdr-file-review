@@ -27,7 +27,7 @@ import { languageOf } from "../syntax.js";
 import { blockOfLine } from "../lib/blocks.js";
 import { canComment, clickLines, commentFile, deleteComment, drafts, dropped, editComment, fileComments, oldComments, opened, panelFiles, pruneClosedTabs, pruneDrafts, reanchorAll, saveComment, saveDrafts } from "./comments.js";
 import { Composer, composerView } from "./composer.js";
-import { blocksOf, dropImageCopies, previewView, readMarkdownImages } from "./preview.js";
+import { blocksOf, clearSelection, commentSelection, dropImageCopies, previewView, readMarkdownImages, selectionInBar } from "./preview.js";
 import { buildItems, colorLater, colorStep, lineRows, rawView, rowHeight, rowOfLine } from "./raw.js";
 
 const READ_MS = 2000; // As better-files' default refresh.file.
@@ -131,7 +131,7 @@ export class Panel {
       this.problem = null;
       this.root = null;
       this.composer.reset();
-      this.sel = null;
+      clearSelection(this);
       this.setText(undefined, cx);
       this.findRoot(cx);
       this.publishHead();
@@ -173,6 +173,7 @@ export class Panel {
     this.lines = lines;
     this.source = text === undefined ? [] : text.split("\n").map((line) => line.replace(/\r$/, ""));
     this.textSeq++;
+    clearSelection(this);
     this.rows = lineRows(lines);
     this.runs = null;
     if (text !== undefined) reanchorAll(this);
@@ -194,6 +195,7 @@ export class Panel {
   setMode(mode, cx) {
     if (!this.file || !isMarkdown(this.file.path) || this.mode() === mode) return;
     this.modes.set(fileKey(this.file), mode);
+    clearSelection(this);
     this.scrollTo = this.line ?? 1;
     cx.timer.after(1, (cx) => {
       this.revealLine(cx);
@@ -362,6 +364,29 @@ export class Panel {
           .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(head.detail)),
       )
       .child(div().flex_1())
+      .when(this.mode() === "preview" && selectionInBar(this), (el) =>
+        el.child(
+          h_flex()
+            .id("fr-comment-selection")
+            .h(22)
+            .flex_none()
+            .px(8)
+            .items_center()
+            .rounded(4)
+            .border_1()
+            .border_color(t.accent)
+            .text_size(TEXT.caption)
+            .text_color(t.accent)
+            .tooltip("Comentar as linhas da seleção")
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover))
+            .on_mouse_down("left", (_e, cx) => {
+              cx.stop_propagation();
+              commentSelection(this, cx);
+            })
+            .child("Comentar seleção"),
+        ),
+      )
       .when(canComment(this), (el) =>
         el.child(
           TextButton({
