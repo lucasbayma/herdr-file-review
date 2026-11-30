@@ -10,6 +10,8 @@
 // mudanças: os comentários são de linhas do arquivo (não do diff), sem dobras, um comentário cujo
 // trecho mudou diz "o trecho mudou" em theme().blocked, e os textos estão em português.
 //
+// A right-click on a line asks about it at once (onAsk), like the reviewer's.
+//
 // The file as numbered, coloured rows in a virtual list. Herdr's editor can't mark a line,
 // and marks laid over it slid as it scrolled, but here a line's colour is part of its row.
 // The draft comments sit in the list too, each under its last line.
@@ -215,8 +217,8 @@ export function commentItem(item, { t, width, flow = false, onClick = null }) {
 // The list. view: { lines, runs, items, sizes, scroll, width }. listId pairs the list with its
 // scrollbar. mark: the 1-based line to highlight, or null. language: the lexer's, from syntax.js.
 // target: the comment box's lines { from, to }, or null. onLine(n, cx): a click on a line.
-// onComment(id, cx): a click on a comment.
-export function rawView(view, { listId, language, mark, target = null, onLine, onComment }) {
+// onComment(id, cx): a click on a comment. onAsk(n, cx): a right-click on a line.
+export function rawView(view, { listId, language, mark, target = null, onLine, onComment, onAsk }) {
   const t = theme();
   const colors = syntaxColors(t);
   const { lines, runs, items, sizes, width } = view;
@@ -237,6 +239,9 @@ export function rawView(view, { listId, language, mark, target = null, onLine, o
     .on_item_click((key, cx) => {
       if (key.startsWith("c:")) onComment?.(key.slice(2), cx);
       else if (key.startsWith("r:")) onLine?.(Number(key.slice(2)), cx);
+    })
+    .on_item_secondary_click((key, _e, cx) => {
+      if (key.startsWith("r:")) onAsk?.(Number(key.slice(2)), cx);
     });
   const widest = lines.reduce((most, line) => Math.max(most, line.length), 0);
   return div()

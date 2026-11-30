@@ -9,6 +9,8 @@
 // (só em macOS/Linux: sh e curl), um link para outro arquivo local abre pelo openFileReview na
 // mesma tab, os blocos de código ganham cor pelo colorLater/colorStep do ui/raw.js, o botão de
 // copiar é um texto, e os textos estão em português.
+// A right-click on a code block's line asks about that line at once (view.askAt, ui/panel.js),
+// and one elsewhere on the block about all of its lines.
 import { div, image } from "gpui-kit";
 import { h_flex, TextView, v_flex } from "gpui-base";
 import { appHome, exec, theme } from "herdr";
@@ -216,6 +218,7 @@ function previewImages(view, block, i) {
 
 // A fenced block, drawn here rather than by TextView: the code font at the terminals' size,
 // the lexer's colours, the language at the top left and a copy button at the top right.
+// A right-click asks about the line under it, or about the whole block (its header, margins).
 function previewCode(view, block, i, marked, commentable) {
   const t = theme();
   const SYNTAX = syntaxColors(t);
@@ -240,6 +243,12 @@ function previewCode(view, block, i, marked, commentable) {
     .border_1()
     .border_color(t.border)
     .bg(t.raised)
+    .when(commentable && block.count > 0, (el) =>
+      el.on_mouse_down("right", (_e, cx) => {
+        cx.stop_propagation();
+        view.askAt(block.from, block.from + block.count - 1);
+      }),
+    )
     .child(
       h_flex()
         .h(26)
@@ -293,7 +302,15 @@ function previewCode(view, block, i, marked, commentable) {
                   .id(`fr-code-${i}-${n}`)
                   .h(rowHeight())
                   .when(marked.has(block.from + n), (el) => el.bg(alpha(t.accent, "33")))
-                  .when(commentable, (el) => el.cursor_pointer().on_click((_e, cx) => clickLines(view, block.from + n, block.from + n, cx)))
+                  .when(commentable, (el) =>
+                    el
+                      .cursor_pointer()
+                      .on_click((_e, cx) => clickLines(view, block.from + n, block.from + n, cx))
+                      .on_mouse_down("right", (_e, cx) => {
+                        cx.stop_propagation();
+                        view.askAt(block.from + n, block.from + n);
+                      }),
+                  )
                   .items_center()
                   .whitespace_nowrap()
                   .children(

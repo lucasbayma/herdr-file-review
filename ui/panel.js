@@ -17,12 +17,19 @@
 // footer counts the drafts of every file this panel showed; a file opened with drafts from
 // before this panel shows a banner. When the file changes on disk, the comments and the open
 // box follow their lines (lib/anchor.js).
+//
+// Sending: "Enviar N comentários" in the footer (or file-review.send) opens the send dialog
+// (ui/dialog.js) with every draft the footer counts; a right-click on a line (raw) or a code
+// block's line (formatted) opens it with just those lines and no drafts ("Perguntar agora").
+// file-review.close closes the pane. Every shown copy of the mod gets send and close, the dialog
+// too: while the dialog this panel opened is up, the panel leaves them to it (dialogUp).
 import { div } from "gpui-kit";
 import { h_flex, ScrollHandle, v_flex, VirtualListScrollHandle } from "gpui-base";
-import { checking, exec, layout, nextCommand, notify, panes, props, readTextFile, run, setShared, shared, theme, window } from "herdr";
+import { checking, exec, layout, nextCommand, notify, openOverlay, panes, props, readTextFile, run, setShared, shared, theme, window } from "herdr";
 import { baseName, fileLinesOf, isMarkdown, parentOf, viewable } from "../lib/model.js";
 import { MOD, PANELS, fileKey } from "../lib/panels.js";
-import { clearFiles, commentsFor, removeIds } from "../lib/drafts.js";
+import { clearFiles, commentsFor, quoteOf, removeIds } from "../lib/drafts.js";
+import { askTitle, buildMessage, messageTitle } from "../lib/message.js";
 import { languageOf } from "../syntax.js";
 import { blockOfLine } from "../lib/blocks.js";
 import { canComment, clickLines, commentFile, deleteComment, drafts, dropped, editComment, fileComments, oldComments, opened, panelFiles, pruneClosedTabs, pruneDrafts, reanchorAll, saveComment, saveDrafts } from "./comments.js";
@@ -36,6 +43,7 @@ const EDITORS = "better-files.editors";
 const ICON = "mods/file-review/icons/file.svg";
 const TEXT = { caption: 11, small: 12, body: 13 };
 const NARROW = 600; // A panel narrower than this has the comment box as a strip under the view.
+const DIALOG_GRACE_MS = 500; // A send or close this soon after the dialog closed was the dialog's.
 
 const comments = (n) => `${n} ${n === 1 ? "comentário" : "comentários"}`;
 
@@ -92,6 +100,7 @@ export class Panel {
     this.scroll = VirtualListScrollHandle.new();
     this.previewScroll = ScrollHandle.new();
     this.modes = new Map(); // fileKey -> "preview" | "raw", for this panel's life
+    this.dialogId = null; // the overlay of the last send dialog this panel opened
     this.focus = cx.focus_handle();
     this.composer = new Composer({ home: this.focus, onSubmit: (cx) => saveComment(this, cx), onChange: (cx) => cx.notify() });
     if (checking()) return;
@@ -102,6 +111,8 @@ export class Panel {
         const command = await nextCommand();
         if (command === "focus") this.focus.focus();
         else if (command === "toggle") this.toggleMode(cx);
+        else if (command === "send" && !this.dialogUp()) this.openSend();
+        else if (command === "close" && !this.dialogUp()) this.closePane();
       }
     });
     cx.timer.every(READ_MS, (cx) => {
@@ -266,6 +277,53 @@ export class Panel {
     return panes().find((p) => p.mod === MOD && p.tab === this.tab)?.pane ?? null;
   }
 
+  closePane() {
+    const pane = this.ownPane();
+    if (pane) run("pane.close", { pane });
+  }
+
+  // ----- Sending (ui/dialog.js).
+
+  // Every draft the footer counts, as one message.
+  openSend() {
+    const items = commentsFor(drafts(), panelFiles(this));
+    if (!items.length) {
+      notify({ title: "Não há comentários para enviar.", level: "info" });
+      return;
+    }
+    const ids = items.map(({ file, comment }) => ({ path: file.path, on: file.on ?? null, id: comment.id }));
+    this.openDialog({ title: messageTitle(items), context: buildMessage({ note: "", items }), ids });
+  }
+
+  // "Perguntar agora": lines from..to as they are, with no comment, and no draft is touched.
+  askAt(from, to) {
+    if (!canComment(this)) return;
+    const comment = { id: "ask", from, to, quote: quoteOf(this.source, from, to), text: "" };
+    this.openDialog({ title: askTitle(this.file, from, to), context: buildMessage({ note: "", items: [{ file: this.file, comment }] }), ids: [] });
+  }
+
+  // The dialog gets this tab; PanelState.dialog = { id, closed } marks it up until it closes.
+  openDialog({ title, context, ids }) {
+    let id;
+    try {
+      id = openOverlay({ mod: MOD, kind: "dialog", width: 680, height: 560, props: { dialog: true, tab: this.tab, title, context, ids } });
+    } catch (e) {
+      notify({ title: "Não foi possível abrir a janela de envio.", body: String(e?.message || e), level: "error" });
+      return;
+    }
+    this.dialogId = id;
+    const all = /** @type {Record<string, any>} */ (shared(PANELS) ?? {});
+    if (all[this.tab]) setShared(PANELS, { ...all, [this.tab]: { ...all[this.tab], dialog: { id, closed: null } } });
+  }
+
+  // Whether the send dialog this panel opened is up, or closed a moment ago (the keypress that
+  // closed it reached this copy too). A mark left by a crash names no dialog of this panel's.
+  dialogUp() {
+    const mark = /** @type {any} */ (shared(PANELS))?.[this.tab]?.dialog;
+    if (!this.dialogId || mark?.id !== this.dialogId) return false;
+    return mark.closed == null || Date.now() - mark.closed < DIALOG_GRACE_MS;
+  }
+
   // What the pane's header row says: the file, and its folder from the repository's root (the
   // root's own name for a file at the top).
   head() {
@@ -421,10 +479,7 @@ export class Panel {
           id: "fr-close",
           label: "×",
           tooltip: "Fechar",
-          onClick: () => {
-            const pane = this.ownPane();
-            if (pane) run("pane.close", { pane });
-          },
+          onClick: () => this.closePane(),
         }),
       );
   }
@@ -441,6 +496,7 @@ export class Panel {
       mark: this.line,
       target: this.composer.lines(),
       onLine: (n, cx) => clickLines(this, n, n, cx),
+      onAsk: (n) => this.askAt(n, n),
       onComment: (id, cx) => {
         if (id !== this.composer.editing) editComment(this, id, cx);
       },
@@ -476,7 +532,7 @@ export class Panel {
       );
   }
 
-  // The drafts of every file this panel showed: their count, and Descartar (asked first).
+  // The drafts of every file this panel showed: Enviar (the send dialog), and Descartar (asked first).
   footer(t, count) {
     const ask = this.confirmDiscard;
     const answer = (yes) => (cx) => {
@@ -499,8 +555,27 @@ export class Panel {
       .text_size(TEXT.small)
       .when(!ask, (el) =>
         el
-          .child(div().text_color(t.dim).child(comments(count)))
           .child(div().flex_1())
+          .child(
+            h_flex()
+              .id("fr-send")
+              .h(24)
+              .flex_none()
+              .px(10)
+              .items_center()
+              .rounded(6)
+              .bg(t.solid)
+              .text_color(t.solid_foreground)
+              .font_medium()
+              .tooltip("Enviar ao agente desta tab")
+              .cursor_pointer()
+              .hover((s) => s.opacity(0.88))
+              .on_click((_e, cx) => {
+                cx.stop_propagation();
+                this.openSend();
+              })
+              .child(`Enviar ${comments(count)}`),
+          )
           .child(
             TextButton({
               id: "fr-discard",
