@@ -14,7 +14,8 @@ import { checking, exec, layout, nextCommand, notify, panes, props, readTextFile
 import { baseName, fileLinesOf, isMarkdown, parentOf, viewable } from "../lib/model.js";
 import { MOD, PANELS, fileKey } from "../lib/panels.js";
 import { languageOf } from "../syntax.js";
-import { blockOfLine, blocksOf, dropImageCopies, previewView, readMarkdownImages } from "./preview.js";
+import { blockOfLine } from "../lib/blocks.js";
+import { blocksOf, dropImageCopies, previewView, readMarkdownImages } from "./preview.js";
 import { colorLater, colorStep, lineRows, rawView, rowOfLine } from "./raw.js";
 
 const READ_MS = 2000; // As better-files' default refresh.file.
@@ -108,7 +109,7 @@ export class Panel {
     }
     this.scrollTo = this.line ?? (changed ? 1 : null);
     if (changed) this.readFile(cx);
-    else this.revealLine();
+    else this.revealLine(cx);
     cx.notify();
   }
 
@@ -131,7 +132,7 @@ export class Panel {
       this.problem = shown.problem ?? null;
       this.setText(shown.problem ? undefined : shown.text, cx);
       readMarkdownImages(this, cx);
-      this.revealLine();
+      this.revealLine(cx);
       cx.notify();
     });
   }
@@ -162,7 +163,7 @@ export class Panel {
     this.modes.set(fileKey(this.file), mode);
     this.scrollTo = this.line ?? 1;
     cx.timer.after(1, (cx) => {
-      this.revealLine();
+      this.revealLine(cx);
       cx.notify();
     });
     cx.notify();
@@ -173,12 +174,21 @@ export class Panel {
   }
 
   // The link's line in the middle of the view; a new file without one from the top.
-  revealLine() {
+  revealLine(cx) {
     if (this.scrollTo == null) return;
     if (this.mode() === "preview") {
       if (this.text === undefined) return;
-      this.previewScroll.scroll_to_item(this.line ? blockOfLine(blocksOf(this), this.line) : 0);
       this.scrollTo = null;
+      if (!this.line) {
+        this.previewScroll = ScrollHandle.new(); // a new handle starts at the very top
+        return;
+      }
+      // The preview may not have rendered yet (first open): scroll once it has.
+      const line = this.line;
+      cx.timer.after(1, (cx) => {
+        this.previewScroll.scroll_to_item(blockOfLine(blocksOf(this), line));
+        cx.notify();
+      });
       return;
     }
     if (!this.rows.length) return;
@@ -228,11 +238,13 @@ export class Panel {
   }
 
   async close() {
-    await dropImageCopies(this);
+    // The title goes first, synchronously: close() has only a short time, and the rm may be slow.
     const heads = /** @type {any} */ (shared(HEADS)) ?? {};
-    if (!this.pane || !(this.pane in heads)) return;
-    const { [this.pane]: _gone, ...rest } = heads;
-    setShared(HEADS, rest);
+    if (this.pane && this.pane in heads) {
+      const { [this.pane]: _gone, ...rest } = heads;
+      setShared(HEADS, rest);
+    }
+    await dropImageCopies(this);
   }
 
   // Better Changes' pane header shows a published title. With any other header, the bar

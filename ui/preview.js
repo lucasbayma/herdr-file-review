@@ -76,12 +76,6 @@ export function blocksOf(view) {
   return view.blocks;
 }
 
-// The index of the block that holds a 1-based file line, for scrolling to it.
-export function blockOfLine(blocks, n) {
-  const at = blocks.findIndex((b) => b.from <= n && n < b.from + Math.max(b.count, 1));
-  return at >= 0 ? at : n > (blocks.at(-1)?.from ?? 0) ? blocks.length - 1 : 0;
-}
-
 const markdownSources = (view) =>
   blocksOf(view).flatMap((block) => (block.type === "image" ? [block] : block.type === "images" ? block.rows.flatMap((row) => row.items) : []));
 

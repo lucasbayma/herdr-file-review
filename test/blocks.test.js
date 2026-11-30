@@ -17,3 +17,64 @@ test("título H2 separado", () => {
     { head: { text: "## Escopo", from: 12, count: 1 }, body: { text: "O job roda\nmais", from: 13, count: 2 } });
   assert.equal(splitHeading({ type: "text", text: "### Sub\nx", from: 1, count: 2 }), null);
 });
+
+import { blockOfLine } from "../lib/blocks.js";
+
+const shape = (b) => b.map(({ type, from, count }) => ({ type, from, count }));
+
+test("blockOfLine: linha de cerca ou vão vai ao bloco anterior", () => {
+  const b = previewBlocks("# T\n\ntext\n```js\nx\n```\n\nafter", "/r");
+  assert.deepEqual(shape(b), [
+    { type: "text", from: 1, count: 3 },
+    { type: "code", from: 5, count: 1 },
+    { type: "text", from: 7, count: 2 },
+  ]);
+  assert.equal(blockOfLine(b, 4), 0); // opening fence
+  assert.equal(blockOfLine(b, 5), 1);
+  assert.equal(blockOfLine(b, 6), 1); // closing fence
+  assert.equal(blockOfLine(b, 8), 2);
+  assert.equal(blockOfLine(b, 99), 2);
+  assert.equal(blockOfLine([], 3), 0);
+});
+test("splitHeading com referências no título", () => {
+  const s = splitHeading({ type: "text", text: "# T\ncorpo [a][r]\n\n[r]: http://x", from: 1, count: 3 });
+  assert.equal(s.head.text, "# T\n\n[r]: http://x");
+  assert.equal(s.body.from, 2);
+  assert.equal(s.body.count, 2);
+});
+test("splitHeading: corpo null com só referências ou vazios", () => {
+  assert.equal(splitHeading({ type: "text", text: "# T\n\n[r]: http://x", from: 1, count: 2 }).body, null);
+  assert.equal(splitHeading({ type: "text", text: "## T\n\n  \n", from: 1, count: 4 }).body, null);
+});
+test("splitHeading: H1, H2, H3, não text e título vazio", () => {
+  assert.ok(splitHeading({ type: "text", text: "# A\nx", from: 1, count: 2 }));
+  assert.ok(splitHeading({ type: "text", text: "## A\nx", from: 1, count: 2 }));
+  assert.equal(splitHeading({ type: "text", text: "### A\nx", from: 1, count: 2 }), null);
+  assert.equal(splitHeading({ type: "code", text: "# A", from: 1, count: 1 }), null);
+  assert.equal(splitHeading({ type: "text", text: "texto\n# A", from: 1, count: 2 }), null);
+  const bare = splitHeading({ type: "text", text: "#\nx", from: 1, count: 2 });
+  assert.equal(bare.head.text, "#");
+  assert.equal(bare.body.text, "x");
+});
+test("image e images trazem from e count", () => {
+  const b = previewBlocks("a\n\n![x](https://e.com/a.png)\n\n![y](https://e.com/b.png) ![z](https://e.com/c.png)\n![w](https://e.com/d.png)", "/r");
+  assert.deepEqual(shape(b), [
+    { type: "text", from: 1, count: 2 },
+    { type: "images", from: 3, count: 4 }, // pictures split by a blank line share one block
+  ]);
+  const one = previewBlocks("a\n\n![x](https://e.com/a.png)\n\nb", "/r");
+  assert.deepEqual(shape(one), [{ type: "text", from: 1, count: 2 }, { type: "image", from: 3, count: 1 }, { type: "text", from: 4, count: 2 }]);
+  const gap = previewBlocks("![x](https://e.com/a.png)\n\n![y](https://e.com/b.png)", "/r");
+  assert.deepEqual(shape(gap), [{ type: "images", from: 1, count: 3 }]);
+});
+test("apêndice de referências fica fora do count", () => {
+  const b = previewBlocks("# T\ntexto [a][r]\n\n[r]: http://x\n", "/r");
+  assert.equal(b[0].type, "text");
+  assert.ok(b[0].text.endsWith("\n\n[r]: http://x")); // the appendix is in the text...
+  assert.equal(b[0].from, 1);
+  assert.equal(b[0].count, 5); // ...but not in the count: the file's 5 lines (the last one empty)
+});
+test("cerca sem fechar vai até o fim", () => {
+  const b = previewBlocks("a\n```js\nx\ny", "/r");
+  assert.deepEqual(shape(b), [{ type: "text", from: 1, count: 1 }, { type: "code", from: 3, count: 2 }]);
+});
