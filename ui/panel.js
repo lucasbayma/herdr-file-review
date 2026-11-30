@@ -131,6 +131,7 @@ export class Panel {
       this.problem = null;
       this.root = null;
       this.composer.reset();
+      this.sel = null;
       this.setText(undefined, cx);
       this.findRoot(cx);
       this.publishHead();
@@ -218,7 +219,7 @@ export class Panel {
       // The preview may not have rendered yet (first open): scroll once it has.
       const line = this.line;
       cx.timer.after(1, (cx) => {
-        this.previewScroll.scroll_to_item(blockOfLine(blocksOf(this), line));
+        this.previewScroll.scroll_to_item(blockOfLine(blocksOf(this), line) + (this.previewOffset ?? 0));
         cx.notify();
       });
       return;

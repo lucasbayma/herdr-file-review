@@ -78,3 +78,23 @@ test("cerca sem fechar vai até o fim", () => {
   const b = previewBlocks("a\n```js\nx\ny", "/r");
   assert.deepEqual(shape(b), [{ type: "text", from: 1, count: 1 }, { type: "code", from: 3, count: 2 }]);
 });
+
+import { linesOfSelection, rangeOfLines } from "../lib/blocks.js";
+
+const p = { text: "linha a\nlinha b\nlinha c", from: 10, count: 3 };
+test("linesOfSelection", () => {
+  assert.deepEqual(linesOfSelection(p, { start: 8, end: 12 }), { from: 11, to: 11 });
+  assert.deepEqual(linesOfSelection(p, { start: 2, end: 17 }), { from: 10, to: 12 });
+  assert.deepEqual(linesOfSelection(p, { start: 0, end: 8 }), { from: 10, to: 10 });
+  assert.deepEqual(linesOfSelection({ ...p, text: p.text + "\n\n[r]: http://x", count: 3 }, { start: 26, end: 30 }), { from: 12, to: 12 });
+});
+test("linesOfSelection: espaços nas pontas e seleção vazia", () => {
+  assert.deepEqual(linesOfSelection(p, { start: 1, end: 8 }), { from: 10, to: 10 });
+  assert.deepEqual(linesOfSelection(p, { start: 7, end: 12 }), { from: 11, to: 11 });
+  assert.deepEqual(linesOfSelection(p, { start: 9, end: 9 }), { from: 11, to: 11 });
+});
+test("rangeOfLines", () => {
+  assert.deepEqual(rangeOfLines(p, 11, 11), { start: 8, end: 15 });
+  assert.deepEqual(rangeOfLines(p, 9, 10), { start: 0, end: 7 });
+  assert.equal(rangeOfLines(p, 13, 14), null);
+});

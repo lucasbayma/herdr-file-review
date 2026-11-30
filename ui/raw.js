@@ -179,17 +179,17 @@ function lineRow(row, { lines, runs, language, mark, target, commented, t, color
 }
 
 // A comment under its lines: what it says, and a click edits it.
-function commentItem(item, { t, width }) {
+// `flow`: in the formatted view, where a card has no fixed row height and no line-number margin;
+// `onClick` then opens the edit.
+export function commentItem(item, { t, width, flow = false, onClick = null }) {
   const where = item.whole ? "arquivo inteiro" : item.from === item.to ? `linha ${item.from}` : `linhas ${item.from}–${item.to}`;
   return div()
     .id(`fr-${item.key}`)
     .w_full()
-    .h(item.height)
+    .when(!flow, (el) => el.h(item.height).pl(COMMENT_INDENT).pr(12).py(4))
     .flex_none()
-    .pl(COMMENT_INDENT)
-    .pr(12)
-    .py(4)
     .cursor_pointer()
+    .when(Boolean(onClick), (el) => el.on_click((_e, cx) => onClick(cx)))
     .child(
       v_flex()
         .max_w(Math.max(200, (width || 368) - 60))

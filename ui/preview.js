@@ -13,10 +13,11 @@ import { div, image } from "gpui-kit";
 import { h_flex, TextView, v_flex } from "gpui-base";
 import { appHome, exec, theme } from "herdr";
 import { baseName, isImage, parentOf, resolvePath } from "../lib/model.js";
-import { previewBlocks, splitHeading } from "../lib/blocks.js";
+import { blockOfLine, linesOfSelection, previewBlocks, rangeOfLines, splitHeading } from "../lib/blocks.js";
 import { openFileReview } from "../open.js";
 import { WHOLE_FILE_LINES, fenceLanguage, syntaxColors } from "../syntax.js";
-import { codeFont, codeSize, colorLater, colorStep, rowHeight } from "./raw.js";
+import { canComment as canCommentHere, clickLines, editComment, fileComments, openComment } from "./comments.js";
+import { codeFont, codeSize, colorLater, colorStep, commentItem, rowHeight } from "./raw.js";
 
 const CHAR_WIDTH = 0.62; // Of the code font's size, to size the sideways scroll.
 const TEXT = { caption: 11, small: 12, body: 13 };
@@ -57,6 +58,8 @@ const webName = (url) => {
   for (let i = 0; i < url.length; i++) hash = Math.imul(hash ^ url.charCodeAt(i), 16777619);
   return `web-${(hash >>> 0).toString(16)}`;
 };
+
+const alpha = (color, aa) => `${String(color).slice(0, 7)}${aa}`;
 
 // Rendered Markdown, selectable, in Herdr's own TextView.
 const Markdown = (id, text) => TextView.markdown(id, text).text_size(TEXT.body).w_full().min_w(0).scrollable(false).selectable(true);
@@ -149,7 +152,7 @@ export function followLink(view, url, cx) {
     } catch {}
     const index = blocksOf(view).findIndex((block) => block.anchor === anchor.toLowerCase());
     if (index >= 0) {
-      view.previewScroll.scroll_to_item(index);
+      view.previewScroll.scroll_to_item(index + (view.previewOffset ?? 0));
       cx.notify();
     }
     return;
@@ -212,7 +215,7 @@ function previewImages(view, block, i) {
 
 // A fenced block, drawn here rather than by TextView: the code font at the terminals' size,
 // the lexer's colours, the language at the top left and a copy button at the top right.
-function previewCode(view, block, i) {
+function previewCode(view, block, i, marked) {
   const t = theme();
   const SYNTAX = syntaxColors(t);
   const lines = block.text.split("\n");
@@ -284,9 +287,13 @@ function previewCode(view, block, i) {
             .font_family(codeFont())
             .text_size(codeSize())
             .children(
-              blockRuns.map((runs) =>
+              blockRuns.map((runs, n) =>
                 h_flex()
+                  .id(`fr-code-${i}-${n}`)
                   .h(rowHeight())
+                  .cursor_pointer()
+                  .when(marked.has(block.from + n), (el) => el.bg(alpha(t.accent, "33")))
+                  .on_click((_e, cx) => clickLines(view, block.from + n, block.from + n, cx))
                   .items_center()
                   .whitespace_nowrap()
                   .children(
@@ -304,37 +311,136 @@ function previewCode(view, block, i) {
     );
 }
 
+// The file's comments as card items for this view (the one the box edits shows as it's typed).
+function cardItems(view) {
+  const live = view.composer.editing ? { id: view.composer.editing, text: view.composer.text } : null;
+  return fileComments(view).map((c) => {
+    const editing = live?.id === c.id;
+    return { key: `c:${c.id}`, kind: "comment", id: c.id, whole: Boolean(c.whole), from: c.from, to: c.to, text: editing ? live.text : c.text, live: editing, stale: Boolean(c.stale) };
+  });
+}
+
+// The "Comentar seleção" button: near where the pointer was released (view.chipAt, relative to
+// the preview's box), or at the top right when Herdr gave no position. It acts on mouse down,
+// since a press outside the text may clear the selection before a click would land.
+function selectionChip(view, t) {
+  const at = view.chipAt;
+  const left = at ? Math.max(8, Math.min(at.x - 20, (view.width || 400) - 150)) : null;
+  return h_flex()
+    .id("fr-selection-chip")
+    .absolute()
+    .when(Boolean(at), (el) => el.left(left).top(Math.max(4, at.y + 10)))
+    .when(!at, (el) => el.right(12).top(8))
+    .h(26)
+    .px(10)
+    .flex_none()
+    .items_center()
+    .rounded(6)
+    .border_1()
+    .border_color(t.accent)
+    .bg(t.raised)
+    .text_size(TEXT.small)
+    .text_color(t.accent)
+    .cursor_pointer()
+    .tooltip("Comentar as linhas da seleção")
+    .hover((s) => s.bg(t.hover))
+    .on_mouse_down("left", (_e, cx) => {
+      const lines = view.sel;
+      cx.stop_propagation();
+      if (!lines) return;
+      view.sel = null;
+      openComment(view, { from: lines.from, to: lines.to }, cx);
+      cx.notify();
+    })
+    .child("Comentar seleção");
+}
+
 // The column of blocks. `#anchor` links scroll to their heading's block, a direct child of it.
+// Selecting text offers a comment on the file lines it spans (a chip); commented lines are
+// painted, their cards sit under the block that holds their last line, and a code block's line
+// is a click away from a comment.
 export function previewView(view, cx) {
+  const t = theme();
   const blocks = blocksOf(view);
   const link = (url, cx) => followLink(view, url, cx);
+  const commentable = canCommentHere(view);
+  const cards = cardItems(view);
+  const spans = cards.filter((c) => !c.whole).map((c) => ({ from: c.from, to: c.to }));
+  const boxed = view.composer.lines();
+  if (boxed) spans.push(boxed);
+  const marked = new Set();
+  for (const s of spans) for (let n = s.from; n <= s.to; n++) marked.add(n);
+  const color = alpha(t.accent, "33");
+  const onSelect = (piece) => (sel, cx) => {
+    const lines = sel?.range && commentable ? linesOfSelection(piece, sel.range) : null;
+    if (!lines && !view.sel) return;
+    view.sel = lines;
+    cx.notify();
+  };
+  const markdown = (key, piece) => {
+    let el = Markdown(key, piece.text).on_link_click(link).on_selection_change(onSelect(piece));
+    for (const s of spans) {
+      const range = rangeOfLines(piece, s.from, s.to);
+      if (range) el = el.highlight_range(range.start, range.end, color);
+    }
+    return el;
+  };
+  const under = new Map();
+  const top = [];
+  for (const card of cards) {
+    if (card.whole) {
+      top.push(card);
+      continue;
+    }
+    const at = blockOfLine(blocks, card.to);
+    (under.get(at) ?? under.set(at, []).get(at)).push(card);
+  }
+  view.previewOffset = top.length; // whole-file cards come before the blocks as children
+  const cardView = (card) => commentItem(card, { t, width: view.width, flow: true, onClick: (cx) => card.id !== view.composer.editing && editComment(view, card.id, cx) });
   const children = blocks.map((block, i) => {
+    const el = blockView(block, i);
+    const mine = under.get(i);
+    return mine ? v_flex().w_full().min_w(0).flex_none().gap(6).child(el).children(mine.map(cardView)) : el;
+  });
+  function blockView(block, i) {
     if (block.type === "image") return previewImage(view, block, `fr-image-${i}`);
     if (block.type === "images") return previewImages(view, block, i);
-    if (block.type === "code") return previewCode(view, block, i);
+    if (block.type === "code") return previewCode(view, block, i, marked);
     const id = `fr-md-${view.tab}-${i}`;
-    const markdown = (key, text) => Markdown(key, text).on_link_click(link);
     // shortcut: style leading ATX headings; use native heading styles when TextView exposes them.
     const section = i > 0 && /^ {0,3}#{1,6}(?:[ \t]|$)/.test(block.text);
     const split = splitHeading(block);
-    if (!split) return markdown(id, block.text).when(section, (el) => el.mt(12));
+    if (!split) return markdown(id, block).when(section, (el) => el.mt(12));
     return v_flex()
       .when(section, (el) => el.mt(12))
       .gap(10)
-      .child(div().border_b_1().border_color(theme().border).pb(5).child(markdown(id, split.head.text)))
-      .when(Boolean(split.body), (el) => el.child(markdown(`${id}-body`, split.body.text)));
-  });
+      .child(div().border_b_1().border_color(t.border).pb(5).child(markdown(id, split.head)))
+      .when(Boolean(split.body), (el) => el.child(markdown(`${id}-body`, split.body)));
+  }
   // Code colouring runs on a timer, scheduled the way the panel's other async work is.
   if (view.colorJobs?.length && !view.colorQueued) cx.timer.after(1, (cx) => colorStep(view, cx));
   return v_flex()
-    .id(`fr-preview-${view.tab}`)
+    .id(`fr-preview-box-${view.tab}`)
     .flex_1()
     .min_h(0)
     .min_w(0)
-    .overflow_y_scrollbar()
-    .track_scroll(view.previewScroll)
-    .px(24)
-    .py(16)
-    .gap(12)
-    .children(children);
+    .relative()
+    .on_mouse_up("left", (e, cx) => {
+      view.chipAt = e.local_position ?? null;
+      if (view.sel) cx.notify();
+    })
+    .child(
+      v_flex()
+        .id(`fr-preview-${view.tab}`)
+        .size_full()
+        .min_h(0)
+        .min_w(0)
+        .overflow_y_scrollbar()
+        .track_scroll(view.previewScroll)
+        .px(24)
+        .py(16)
+        .gap(12)
+        .children([...top.map(cardView), ...children]),
+    )
+    .when(Boolean(view.sel) && commentable, (el) => el.child(selectionChip(view, t)));
 }
