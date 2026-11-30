@@ -1,6 +1,10 @@
 # file-review
 
-Mod do Herdr.app (0.1.18) que abre um arquivo num painel à direita do terminal, na mesma
+[English](README.md)
+
+![File review](preview.png)
+
+Mod do Herdr Desktop (0.1.18) que abre um arquivo num painel à direita do terminal, na mesma
 tab. É para ler o que o agente escreveu, comentar linhas e mandar os comentários ao agente
 da tab, sem sair do Herdr.
 
@@ -60,31 +64,46 @@ Aparecem na paleta e podem ser ligados a teclas no `keys.json`.
 - `file-review.close`: fecha o painel do arquivo. Com a janela de envio aberta, fecha só a
   janela: espera um envio em andamento, e cancela o início de um agente novo (o agente fica).
 
-## Files abre no painel
+## Files abre no painel (opcional, com o Better Files)
 
-Um clique no **Files** (`better-files`), o Enter numa linha da árvore e o Enter no filtro
-abrem o arquivo neste painel, na tab ativa, no terminal em foco (ou no primeiro terminal da
-tab). Imagens, PDFs, binários e Office, e qualquer falha, abrem como antes, na tab do
-`better-files`. O menu "Open in new tab" e os links dentro de um visualizador não mudam.
+Sem nada a mais, só o Cmd+clique abre o painel. Com o [Better Files](https://github.com/munza/herdr-mods)
+instalado, o mod pode integrar os cliques dele: abra a paleta e escolha **"File review:
+integrar com o Files"**. A janela mostra o estado do Better Files e tem o botão **Integrar**.
 
-Isso é um desvio de poucas linhas no `better-files` (`actions/open.js`, `views/tree.js`,
-`views/keys.js`, `views/filter.js`): uma cópia embutida da lógica de `open.js` /
-`lib/panels.js`, porque um mod não pode importar o código de outro. Atualizar o
-`better-files` apaga o desvio. Como reaplicar: `~/.config/herdr-app/AGENTS.local.md`, seção
-"Files abre no file-review (2026-11-29)".
+Depois de integrar, o clique e o duplo clique na árvore, o Enter numa linha, o Enter no
+filtro e o "Open" do menu abrem o arquivo neste painel, na tab mostrada, ao lado do terminal
+em foco (ou do primeiro terminal da tab). Imagens, PDFs, binários e Office, e qualquer
+falha, abrem como antes. O "Open in new tab" não muda.
+
+O que a integração faz, já que um mod não pode importar o código de outro:
+
+- cria `mods/better-files/file-review/`, com uma cópia do código de abrir o painel;
+- troca 6 trechos em 5 arquivos do Better Files (`main.js` e `views/tree.js`, `keys.js`,
+  `filter.js`, `context-menu.js`), cada linha marcada com `// file-review`;
+- guarda os originais em `mods/better-files/.file-review-backup/<data-hora>/`;
+- roda `herdr-app check` no Better Files e, se ele reprovar, desfaz tudo.
+
+**Remover**, na mesma janela, desfaz só as linhas marcadas e apaga a pasta `file-review/`;
+outras edições suas no Better Files ficam. Uma atualização do Better Files apaga a integração:
+a janela mostra "incompleta" e o **Integrar de novo** refaz. Se uma versão nova do Better Files
+mudar as linhas que a integração troca, a janela diz qual arquivo mudou e não grava nada.
 
 ## Instalação
 
-O mod mora em `~/.config/herdr-app/mods/file-review`. Na primeira vez que o Herdr vê as
-`link_handlers` do `mod.json`, ele põe `file-review` no `link_handlers` do layout pessoal
-mostrado. Em outro layout, acrescente `"file-review"` à mão no `link_handlers` da raiz do
-layout (aqui foi feito no `estro`; o `estro-web` recebeu do Herdr). A ordem com
-`web`/`web-reader` não importa: eles só tratam URLs.
+Copie `mods/file-review/` deste repositório para `~/.config/herdr-app/mods/file-review`. Na
+primeira vez que o Herdr vê as `link_handlers` do `mod.json`, ele põe `file-review` no
+`link_handlers` do layout pessoal mostrado naquela hora. Em outro layout, acrescente
+`"file-review"` à mão no `link_handlers` da raiz do layout. A ordem com mods que tratam URLs
+não importa.
 
 ## Desenvolvimento
 
-- `npm test` roda os testes de `lib/` com `node --test`, sem dependências.
+- Em `mods/file-review`, `npm test` roda os testes com `node --test`, sem dependências.
 - `herdr-app check ~/.config/herdr-app/mods/file-review` depois de cada mudança.
 - Lógica pura fica em `lib/`, sem importar `"herdr"` nem `gpui-*`.
-- `syntax.js`, `lib/model.js`, `ui/raw.js` e partes de `ui/panel.js` são cópias do
-  `better-files` 1.7.0, com um cabeçalho dizendo de onde vieram e o que mudou.
+- Partes do código são cópias do Better Files 1.7.0 e do Reviewer 0.6.0, com um cabeçalho
+  dizendo de onde vieram e o que mudou. Créditos e licenças em [NOTICE](NOTICE).
+
+## Licença
+
+Apache 2.0 ([LICENSE](LICENSE)). Créditos em [NOTICE](NOTICE).
